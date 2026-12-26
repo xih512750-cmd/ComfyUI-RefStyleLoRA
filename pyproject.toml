@@ -1,0 +1,17 @@
+[project]
+name = "comfyui-refstyle-lora"
+description = "All-in-one ComfyUI sidebar & node plugin: offline CSD ViT-L/14 style LoRA matching, DeepSeek/Gemini 6-dim visual breakdown, character LoRA matching & download links, and unified prompt workbench."
+version = "1.0.0"
+license = { text = "MIT" }
+authors = [{ name = "抖音 · 歳歳念知音" }]
+dependencies = ["requests>=2.31.0"]
+
+[project.urls]
+Repository = "https://github.com/xih512750-cmd/ComfyUI-RefStyleLoRA"
+
+[tool.comfy]
+PublisherId = ""
+DisplayName = "ComfyUI-RefStyleLoRA"
+Icon = ""
+requires-comfyui = ">=0.3.0"
+# provenance: e8478709cbd04b662557c67d

@@ -1,0 +1,1099 @@
+"""
+Online VLM Style Extraction, Hybrid Visual Rerank & Civitai Fallback Search.
+
+Features:
+1. Pure `requests` multimodal VLM client supporting:
+   - OpenAI-compatible Chat Completions (DeepSeek `deepseek-flash`, dsh, SiliconFlow, Zhipu, Gemini compat, custom)
+   - Native Ollama `/api/chat` (local Qwen3-VL / LLaVA without API key)
+   - Never logs or leaks plaintext API keys; clear diagnostics if a text-only model is chosen.
+2. Two online strategies:
+   - `fallback_only`: Only invoked when local CSD fit_score < fallback_threshold.
+     Extracts structured style keywords (`broad_tags`, `specific_terms`, `style_prompt`) ->
+     searches Civitai REST API (strictly omitting `page` when `query` is used) ->
+     concurrently fetches up to 2 SFW preview images per candidate ->
+     reranks with local CSD ViT-L/14 (Max-Pooling) -> returns Top 5.
+   - `hybrid_rerank`: Sends Reference Image + Local Top-6 Contact Sheet to VLM for
+     human-level visual verification & weight refinement; only triggers Civitai search
+     when VLM judges local library coverage insufficient.
+"""
+
+from __future__ import annotations
+
+import base64
+import contextvars
+import io
+import json
+import re
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import numpy as np
+import requests
+from PIL import Image
+
+try:
+    from . import config_manager, style_engine
+except ImportError:
+    import config_manager  # type: ignore
+    import style_engine  # type: ignore
+
+CIVITAI_MODELS_API = "https://civitai.com/api/v1/models"
+_BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
+_BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
+CIVITAI_BASE_MODELS = [
+    "Krea 2",
+    "Flux.1 D",
+    "SDXL 1.0",
+    "Illustrious",
+    "NoobAI",
+    "Pony",
+    "SD 1.5",
+    "All",
+]
+
+_HTTP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ComfyUI-RefStyleLoRA/0.1"
+
+_EXTRACT_STYLE_PROMPT = """You are an expert illustration and photography style analyst for AI LoRA retrieval.
+Analyze ONLY the visual style of this image: lineart weight/crispness, brush texture, coloring/shading technique (cel-shaded flat, impasto, watercolor, ink hatching, 2.5D semi-realistic), lighting/atmosphere (chiaroscuro, rim light, film bloom, noir, pastel), and artistic medium.
+STRICTLY IGNORE character identity, gender, hair/eye color, clothing, pose, objects, and background subjects.
+
+Return ONLY valid JSON (no markdown commentary) with this exact schema:
+{
+  "broad_tags": ["short 1-2 word style term", "short 1-2 word style term"],
+  "specific_terms": ["specific art movement or style keyword", "specific lighting/texture keyword"],
+  "style_prompt": "concise comma-separated English style tags describing ONLY rendering style, brushwork, and lighting (max 25 words)"
+}"""
+
+_HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 配方专家。
+请像专业画师拆解参考图一样，深度观察【图1：目标参考图】，并结合【图2：部分候选 LoRA 预览图（标注 [图1]..[图{num_tiles}]）】以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 匹配。
+
+请严格按以下两步完成：
+第一步：**六维画风拆解**（完全忽略角色身份、性别、服装与道具，只看画面渲染本身）：
+  1. `lighting`（光影）：主光源、逆光/轮廓光、高光溢散/胶片晕染(halation)、极光虹彩色散、丁达尔/霓虹光效等；
+  2. `color`（色彩）：色相主调、饱和度、冷暖撞色、明暗通透度与整体色调氛围；
+  3. `brushwork`（笔触）：线稿粗细锐度、平涂赛璐璐/轻厚涂/刮刀油画/水彩晕染等绘画技法；
+  4. `style`（风格与画风）：二次元/2.5D/复古漫画/商业插画流派，以及最接近的知名画师审美特征；
+  5. `shadows`（阴影）：硬边赛璐璐阴影/柔和过渡/强明暗对照(chiaroscuro)、暗部冷暖与层次深度；
+  6. `texture`（材质与质感）：湿润水光、金属玻璃折射、复古胶片颗粒、画质精修完成度。
+
+第二步：**按六维拆解逐项匹配本地 LoRA（推荐适合就行，不凑数、不拉满）**：
+  - **警惕单张封面图误导**：许多画师/光影 LoRA 的封面图只展示单一题材（例如极光旧梦封面可能是复古车厢、Film Bloom 封面可能是暗调茶室、96yottea 封面可能是淡彩速写），务必结合「LoRA 名称、真实效果说明与预览图」综合对照上面 6 个维度判断！
+  - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**）。
+  - {slot_instruction}
+  - `base_medium`（次元基底）始终最多选 1 款；**若所选画师 LoRA 本身已能确立二次元/插画画风，则不要额外硬塞通用基底 LoRA**。
+  - `enhancer_fx`（画质/材质增强）最多选 1～2 款，切勿堆砌增强器而忽略真正对应的 `lighting_film`（光影/胶片/阴影）层。
+  - 同一 LoRA 的不同版本（如 v1.1 与 v1.3）只选 1 个。
+  - 给出**自然实用的权重**：主画风约 `0.40–0.80`，辅助画师/光影/阴影/胶片约 `0.20–0.55`，画质增强约 `0.35–0.95`；单款 `<= {max_single}`，总和 `<= {max_total}`（**这两个数值只是宽松安全封顶，推荐适合就行，绝不要刻意把权重拉满到 {max_total}！**）。
+  - 评估本地覆盖度 `local_coverage`（0–100，若本地缺失核心画风则设 `need_civitai: true`），并输出纯英文画风检索词。
+
+【本地风格 LoRA 全库清单（JSON 中的 id 必须使用最左侧的 Lxx）】：
+{cand_list}
+
+请只返回合法 JSON（不要输出其他解释文字）：
+{{
+  "analysis": {{
+    "lighting": "一句话精准总结光影特征",
+    "color": "一句话精准总结色彩与饱和度特征",
+    "brushwork": "一句话精准总结线稿与笔触技法",
+    "style": "一句话精准总结核心画风与画师气质",
+    "shadows": "一句话精准总结阴影软硬与明暗对比",
+    "texture": "一句话精准总结材质反光与画质质感"
+  }},
+  "local_coverage": 85,
+  "need_civitai": false,
+  "selected": [
+    {{"id": "L07", "weight": 0.55, "reason": "简短中文理由（对应哪个维度）"}}
+  ],
+  "broad_tags": ["term1", "term2"],
+  "specific_terms": ["term3", "term4"],
+  "style_prompt": "concise English pure style tags"
+}}"""
+
+
+# ---------------------------------------------------------------------------
+# Image Encoding & JSON Extraction Helpers
+# ---------------------------------------------------------------------------
+
+def _pil_to_jpeg_b64(img: Image.Image, max_side: int = 768, quality: int = 85) -> str:
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    if max(w, h) > max_side:
+        scale = max_side / max(w, h)
+        rgb = rgb.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+    return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def _extract_json_from_text(text: str) -> Dict[str, Any]:
+    s = (text or "").strip()
+    if not s:
+        raise ValueError("VLM 返回内容为空")
+    # Strip markdown code fences
+    fence = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, flags=re.S)
+    if fence:
+        s = fence.group(1)
+    else:
+        # Locate outermost {...}
+        start = s.find("{")
+        end = s.rfind("}")
+        if start >= 0 and end > start:
+            s = s[start:end + 1]
+    obj = json.loads(s)
+    if not isinstance(obj, dict):
+        raise ValueError("VLM 返回 JSON 不是对象结构")
+    return obj
+
+
+def _sanitize_error_msg(msg: str) -> str:
+    """Defensive guard: strip anything resembling sk-..., AIza..., or Bearer tokens from error messages."""
+    return re.sub(r"(sk-|AIza|Bearer\s+)[A-Za-z0-9_\-]{8,}", r"\1***REDACTED***", str(msg))
+
+
+class TokenUsageTracker:
+    """Thread-safe per-request token usage accumulator (supports concurrent style + character VLM calls)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self.prompt_tokens = 0
+        self.completion_tokens = 0
+        self.reasoning_tokens = 0
+        self.total_tokens = 0
+        self.calls = 0
+
+    def record(self, prompt_tokens: int = 0, completion_tokens: int = 0, reasoning_tokens: int = 0, total_tokens: int = 0) -> None:
+        pt = max(0, int(prompt_tokens or 0))
+        ct = max(0, int(completion_tokens or 0))
+        rt = max(0, int(reasoning_tokens or 0))
+        tt = max(0, int(total_tokens or 0)) or (pt + ct)
+        with self._lock:
+            self.prompt_tokens += pt
+            self.completion_tokens += ct
+            self.reasoning_tokens += rt
+            self.total_tokens += tt
+            self.calls += 1
+
+    def snapshot(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "prompt_tokens": self.prompt_tokens,
+                "completion_tokens": self.completion_tokens,
+                "reasoning_tokens": self.reasoning_tokens,
+                "total_tokens": self.total_tokens,
+                "calls": self.calls,
+            }
+
+
+_CURRENT_TOKEN_TRACKER: contextvars.ContextVar[Optional[TokenUsageTracker]] = contextvars.ContextVar(
+    "refstyle_token_tracker", default=None
+)
+
+
+def set_current_token_tracker(tracker: Optional[TokenUsageTracker]) -> contextvars.Token:
+    return _CURRENT_TOKEN_TRACKER.set(tracker)
+
+
+def reset_current_token_tracker(token: contextvars.Token) -> None:
+    _CURRENT_TOKEN_TRACKER.reset(token)
+
+
+def _record_usage_from_openai(data: Dict[str, Any]) -> None:
+    tracker = _CURRENT_TOKEN_TRACKER.get()
+    if tracker is None or not isinstance(data, dict):
+        return
+    u = data.get("usage")
+    if not isinstance(u, dict):
+        return
+    ct_det = u.get("completion_tokens_details") or {}
+    rt = int(ct_det.get("reasoning_tokens") or 0) if isinstance(ct_det, dict) else 0
+    tracker.record(
+        prompt_tokens=int(u.get("prompt_tokens") or 0),
+        completion_tokens=int(u.get("completion_tokens") or 0),
+        reasoning_tokens=rt,
+        total_tokens=int(u.get("total_tokens") or 0),
+    )
+
+
+def _record_usage_from_ollama(data: Dict[str, Any]) -> None:
+    tracker = _CURRENT_TOKEN_TRACKER.get()
+    if tracker is None or not isinstance(data, dict):
+        return
+    pt = int(data.get("prompt_eval_count") or 0)
+    ct = int(data.get("eval_count") or 0)
+    if pt or ct:
+        tracker.record(prompt_tokens=pt, completion_tokens=ct, total_tokens=pt + ct)
+
+
+# ---------------------------------------------------------------------------
+# Unified Multimodal VLM Client (OpenAI-compat + Ollama, pure requests)
+# ---------------------------------------------------------------------------
+
+def call_vlm_with_images(
+    prompt: str,
+    images: Sequence[Image.Image],
+    provider_override: Optional[str] = None,
+    max_tokens: int = 1024,
+    timeout: int = 120,
+    override_config: Optional[Dict[str, Any]] = None,
+    thinking_mode: Optional[str] = None,
+) -> str:
+    pid, pcfg, full_cfg = config_manager.get_active_provider_config(provider_override)
+    if override_config and isinstance(override_config, dict):
+        for k in ("protocol", "api_base", "model"):
+            if override_config.get(k) is not None and str(override_config.get(k)).strip():
+                pcfg[k] = str(override_config[k]).strip()
+        if str(override_config.get("api_key") or "").strip():
+            pcfg["api_key"] = str(override_config["api_key"]).strip()
+        if override_config.get("http_proxy") is not None:
+            full_cfg["http_proxy"] = str(override_config.get("http_proxy") or "").strip()
+
+    effective_thinking = str(
+        thinking_mode if thinking_mode is not None else full_cfg.get("thinking_mode", "high")
+    ).strip().lower()
+    if effective_thinking not in ("high", "low", "disabled"):
+        effective_thinking = "high"
+
+    protocol = str(pcfg.get("protocol") or "openai").strip().lower()
+    api_base = str(pcfg.get("api_base") or "").strip().rstrip("/")
+    model = str(pcfg.get("model") or "").strip()
+    api_key = str(pcfg.get("api_key") or "").strip()
+
+    if not api_base:
+        raise ValueError(f"服务商 '{pid}' 未配置 API 地址 (api_base)，请先在侧边栏「⚙️ 设置」中填写。")
+    if not config_manager.is_valid_http_url(api_base):
+        raise ValueError(f"服务商 '{pid}' 的 API 地址无效（必须是 http:// 或 https://）。")
+    if not model:
+        raise ValueError(f"服务商 '{pid}' 未配置视觉模型名 (model)。")
+
+    is_local_url = any(h in api_base.lower() for h in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
+    if protocol != "ollama" and not is_local_url and not api_key:
+        raise ValueError(f"服务商 '{pid}' 尚未配置 API Key，请先在侧边栏「⚙️ 设置」或环境变量 REFSTYLE_VLM_API_KEY 中配置。")
+
+    # Local loopback endpoints MUST bypass system proxies (trust_env=False)
+    is_cn_domestic = any(
+        h in api_base.lower()
+        for h in ("api.deepseek.com", "api.siliconflow.cn", "open.bigmodel.cn", "dashscope.aliyuncs.com")
+    )
+    explicit_proxy = config_manager.get_requests_proxies(full_cfg)
+    req_timeout = (15, max(25, int(timeout)))
+
+    def _post_with_retry(url: str, payload: Dict[str, Any], headers: Dict[str, str]) -> requests.Response:
+        last_exc: Optional[Exception] = None
+        for attempt in range(2):
+            sess = requests.Session()
+            try:
+                if is_local_url:
+                    sess.trust_env = False
+                    proxies = None
+                elif is_cn_domestic and explicit_proxy is None:
+                    # Domestic China APIs (DeepSeek/SiliconFlow/Zhipu/DashScope): go DIRECT first to
+                    # avoid Clash/VPN stalls on CN hosts, and only fall back to system proxy on retry.
+                    sess.trust_env = (attempt == 1)
+                    proxies = None
+                else:
+                    proxies = explicit_proxy
+                resp = sess.post(url, json=payload, headers=headers, proxies=proxies, timeout=req_timeout)
+                if resp.status_code in (429, 502, 503, 504) and attempt == 0:
+                    time.sleep(1.5)
+                    continue
+                return resp
+            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
+                last_exc = exc
+                if attempt == 0:
+                    time.sleep(1.0)
+                    continue
+                if isinstance(exc, requests.exceptions.Timeout):
+                    raise RuntimeError(
+                        f"接口响应超时（>{req_timeout[1]}s，服务商当前高峰排队较慢，请稍后重试或切换其他中转/模型；本地纯离线识别不受影响）。"
+                    ) from exc
+                raise
+            finally:
+                sess.close()
+        assert last_exc is not None
+        raise last_exc
+
+    b64_images = [_pil_to_jpeg_b64(im, max_side=1024 if len(images) > 1 else 896) for im in images]
+
+    if protocol == "ollama":
+        url = api_base if api_base.endswith("/api/chat") else f"{api_base}/api/chat"
+        user_msg: Dict[str, Any] = {"role": "user", "content": prompt}
+        if b64_images:
+            user_msg["images"] = b64_images
+        payload: Dict[str, Any] = {
+            "model": model,
+            "stream": False,
+            "messages": [user_msg],
+            "options": {"temperature": 0.2},
+        }
+        headers = {"Content-Type": "application/json", "User-Agent": _HTTP_UA}
+        if api_key:
+            headers["Authorization"] = f"Bearer {api_key}"
+        resp = _post_with_retry(url, payload, headers)
+        if resp.status_code >= 400:
+            err_body = _sanitize_error_msg(resp.text[:300])
+            raise RuntimeError(f"Ollama 请求失败 (HTTP {resp.status_code}): {err_body}")
+        data = resp.json()
+        _record_usage_from_ollama(data)
+        return str(((data.get("message") or {}).get("content")) or "").strip()
+
+    # Default: OpenAI-compatible `/chat/completions` (DeepSeek `deepseek-flash`, Gemini, dsh, SiliconFlow, Zhipu, etc.)
+    url = api_base if api_base.endswith("/chat/completions") else f"{api_base}/chat/completions"
+    if b64_images:
+        content_parts: List[Dict[str, Any]] = [{"type": "text", "text": prompt}]
+        for b64 in b64_images:
+            content_parts.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:image/jpeg;base64,{b64}",
+                },
+            })
+        msg_content: Any = content_parts
+    else:
+        msg_content = prompt
+
+    payload = {
+        "model": model,
+        "messages": [{"role": "user", "content": msg_content}],
+        "max_tokens": max_tokens,
+    }
+    # Native thinking / reasoning budget control for DeepSeek-V4.1-Flash & Google Gemini 2.5/3 models.
+    # Allocate generous `max_tokens` (8192/4096) in thinking mode so reasoning tokens never truncate JSON.
+    low_model = model.lower()
+    low_base = api_base.lower()
+    is_deepseek_thinking = ("deepseek" in low_model) or ("deepseek.com" in low_base)
+    is_gemini_thinking = ("gemini" in low_model) or ("generativelanguage.googleapis.com" in low_base)
+
+    if is_deepseek_thinking:
+        if effective_thinking == "disabled":
+            payload["thinking"] = {"type": "disabled"}
+            payload["temperature"] = 0.2
+        else:
+            payload["thinking"] = {"type": "enabled"}
+            payload["reasoning_effort"] = effective_thinking
+            payload["max_tokens"] = max(int(max_tokens), 8192 if effective_thinking == "high" else 4096)
+    elif is_gemini_thinking:
+        payload["temperature"] = 0.2
+        if effective_thinking == "disabled":
+            payload["reasoning_effort"] = "none"
+        else:
+            payload["reasoning_effort"] = effective_thinking
+            payload["max_tokens"] = max(int(max_tokens), 8192 if effective_thinking == "high" else 4096)
+    else:
+        payload["temperature"] = 0.2
+
+    headers = {"Content-Type": "application/json", "User-Agent": _HTTP_UA}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    resp = _post_with_retry(url, payload, headers)
+    # Graceful fallback if a third-party OpenAI relay rejects `thinking` or `reasoning_effort`
+    if resp.status_code == 400 and ("thinking" in payload or "reasoning_effort" in payload):
+        low_400 = resp.text.lower()
+        if "thinking" in low_400 or "reasoning_effort" in low_400:
+            payload.pop("thinking", None)
+            payload.pop("reasoning_effort", None)
+            payload["max_tokens"] = max(int(payload.get("max_tokens", 1024)), 4096)
+            resp = _post_with_retry(url, payload, headers)
+
+    if resp.status_code >= 400:
+        err_body = _sanitize_error_msg(resp.text[:350])
+        low_err = err_body.lower()
+        if any(k in low_err for k in ("does not support image", "not support image", "vision", "image_url", "multimodal")):
+            raise RuntimeError(
+                f"当前模型 '{model}' 不支持图片视觉输入（HTTP {resp.status_code}）。"
+                f"请切换为支持识图的视觉模型（如 DeepSeek 的 deepseek-flash、Ollama 的 qwen3-vl 等）。"
+            )
+        if resp.status_code in (401, 403):
+            raise RuntimeError(f"鉴权失败 (HTTP {resp.status_code})，请检查 API Key 是否正确或额度是否充足：{err_body}")
+        if resp.status_code == 404:
+            raise RuntimeError(f"接口路径不存在 (HTTP 404)，请检查 API Base URL（是否需要加/删 /v1）及模型名 '{model}'：{err_body}")
+        raise RuntimeError(f"VLM 接口调用失败 (HTTP {resp.status_code}): {err_body}")
+
+    data = resp.json()
+    _record_usage_from_openai(data)
+    choices = data.get("choices") or []
+    if not choices:
+        raise RuntimeError("VLM 响应中缺少 choices 字段")
+    msg = choices[0].get("message") or {}
+    content = msg.get("content")
+    if isinstance(content, list):
+        content = "".join(str(p.get("text") or "") for p in content if isinstance(p, dict))
+    text_out = str(content or "").strip()
+    if not text_out and msg.get("reasoning_content"):
+        text_out = str(msg.get("reasoning_content") or "").strip()
+    return text_out
+
+
+def test_vlm_connection(
+    provider_override: Optional[str] = None,
+    override_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Send a tiny 64x64 test image to verify connectivity + vision capability (never leaks keys)."""
+    pid, pcfg, _ = config_manager.get_active_provider_config(provider_override)
+    model_used = str((override_config or {}).get("model") or pcfg.get("model") or "").strip()
+    proto_used = str((override_config or {}).get("protocol") or pcfg.get("protocol") or "openai").strip()
+    # 64x64 gradient image satisfies >=28px ViT patch constraints (Qwen2.5-VL / Qwen3-VL / GLM-4V / DeepSeek)
+    arr = np.zeros((64, 64, 3), dtype=np.uint8)
+    arr[:, :, 0] = np.linspace(40, 210, 64, dtype=np.uint8)[None, :]
+    arr[:, :, 1] = np.linspace(80, 180, 64, dtype=np.uint8)[:, None]
+    arr[:, :, 2] = 200
+    tiny = Image.fromarray(arr, mode="RGB")
+    t0 = time.perf_counter()
+    try:
+        reply = call_vlm_with_images(
+            "This is a connectivity test image. Reply with only the word OK.",
+            [tiny],
+            provider_override=pid,
+            max_tokens=64,
+            timeout=45,
+            override_config=override_config,
+            thinking_mode="disabled",
+        )
+        ms = int((time.perf_counter() - t0) * 1000)
+        unsaved_hint = (
+            "（当前测试了输入框中的临时配置，别忘了点「💾 安全保存」持久化）"
+            if (override_config and str(override_config.get("api_key") or "").strip())
+            else ""
+        )
+        return {
+            "ok": True,
+            "provider": pid,
+            "model": model_used,
+            "protocol": proto_used,
+            "latency_ms": ms,
+            "message": f"✅ 连接成功且支持视觉识图（{ms}ms，模型：{model_used}，返回：{reply[:24]}）{unsaved_hint}",
+        }
+    except Exception as e:
+        ms = int((time.perf_counter() - t0) * 1000)
+        return {
+            "ok": False,
+            "provider": pid,
+            "model": model_used,
+            "protocol": proto_used,
+            "latency_ms": ms,
+            "message": f"❌ 测试失败：{_sanitize_error_msg(str(e))}",
+        }
+
+
+# ---------------------------------------------------------------------------
+# VLM Style Extraction & Hybrid Visual Reranking
+# ---------------------------------------------------------------------------
+
+def extract_style_keywords_vlm(
+    reference_image: Image.Image,
+    provider_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    raw = call_vlm_with_images(
+        _EXTRACT_STYLE_PROMPT,
+        [reference_image],
+        provider_override=provider_override,
+        max_tokens=1024,
+    )
+    parsed = _extract_json_from_text(raw)
+    broad = [str(x).strip() for x in (parsed.get("broad_tags") or []) if str(x).strip()][:3]
+    specific = [str(x).strip() for x in (parsed.get("specific_terms") or []) if str(x).strip()][:3]
+    style_prompt = str(parsed.get("style_prompt") or "").strip()
+    keywords: List[str] = []
+    for kw in broad + specific:
+        if kw and kw.lower() not in [k.lower() for k in keywords]:
+            keywords.append(kw)
+    return {
+        "broad_tags": broad,
+        "specific_terms": specific,
+        "keywords": keywords[:4],
+        "style_prompt": style_prompt,
+    }
+
+
+def hybrid_rerank_local_with_vlm(
+    reference_image: Image.Image,
+    local_result: Dict[str, Any],
+    max_loras: int = 8,
+    max_single_weight: float = 1.00,
+    max_total_weight: float = 3.50,
+    min_weight: float = 0.15,
+    clip_weight_ratio: float = 0.6,
+    slot_exclusive: bool = True,
+    weight_scale: float = 1.0,
+    provider_override: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Send Reference Image + Local Stratified Top-16 Contact Sheet to VLM for visual review.
+    Returns (updated_local_result, vlm_meta_dict).
+    """
+    cands_sheet = (local_result.get("top_candidates") or [])[:16]
+    catalog = list(local_result.get("catalog_items") or cands_sheet)
+    if not catalog:
+        kw_info = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
+        kw_info["local_coverage"] = 0
+        kw_info["need_civitai"] = True
+        return local_result, kw_info
+
+    sheet = style_engine.render_candidate_contact_sheet(cands_sheet or catalog[:16], max_items=16)
+    tile_by_idx = {c["index"]: ti for ti, c in enumerate(cands_sheet, 1)}
+
+    cand_lines: List[str] = []
+    for cid, c in enumerate(catalog, 1):
+        code = f"L{cid:02d}"
+        tile_tag = f" [图{tile_by_idx[c['index']]}]" if c["index"] in tile_by_idx else ""
+        trigs = ", ".join((c.get("triggers") or [])[:3])
+        trig_part = f" | 触发词:{trigs}" if trigs else ""
+        note = str(c.get("style_note") or "").strip()
+        note_part = f" | 效果:{note}" if note else ""
+        cand_lines.append(
+            f"{code} [{c['slot']}/{c['slot_label']}]{tile_tag} {c['display_name']}{trig_part}{note_part}"
+        )
+
+    slot_inst = (
+        "严格 4 槽防打架模式：`base_medium`、`artist_style`、`lighting_film`、`enhancer_fx` 每个槽位最多只选 1 款，请全面检查是否需要搭配 `lighting_film` 光影层与 `enhancer_fx` 增强层。"
+        if slot_exclusive
+        else "自由混搭模式：允许叠加 2 款互补画师（`artist_style`）或 2 款互补光影/胶片（`lighting_film`），权重均衡分配（如 0.20–0.55），以还原多 LoRA 复合画风。"
+    )
+    prompt = _HYBRID_RERANK_PROMPT.format(
+        max_loras=max_loras,
+        num_tiles=len(cands_sheet),
+        num_catalog=len(catalog),
+        slot_instruction=slot_inst,
+        max_single=round(max_single_weight, 2),
+        max_total=round(max_total_weight, 2),
+        cand_list="\n".join(cand_lines),
+    )
+
+    raw = call_vlm_with_images(
+        prompt,
+        [reference_image, sheet],
+        provider_override=provider_override,
+        max_tokens=8192,
+        timeout=120,
+    )
+    parsed = _extract_json_from_text(raw)
+
+    broad = [str(x).strip() for x in (parsed.get("broad_tags") or []) if str(x).strip()][:3]
+    specific = [str(x).strip() for x in (parsed.get("specific_terms") or []) if str(x).strip()][:3]
+    keywords: List[str] = []
+    for kw in broad + specific:
+        if kw and kw.lower() not in [k.lower() for k in keywords]:
+            keywords.append(kw)
+    style_prompt = str(parsed.get("style_prompt") or "").strip()
+    coverage = int(np.clip(int(parsed.get("local_coverage") or 70), 0, 100))
+    need_civitai = bool(parsed.get("need_civitai", False)) or (coverage < 60)
+
+    raw_analysis = parsed.get("analysis") if isinstance(parsed.get("analysis"), dict) else {}
+    style_analysis = {
+        k: str(raw_analysis.get(k) or "").strip()
+        for k in ("lighting", "color", "brushwork", "style", "shadows", "texture")
+        if str(raw_analysis.get(k) or "").strip()
+    }
+
+    # Apply validated VLM selections with strict slot/family sanity & weight safety ceilings
+    vlm_picks = parsed.get("selected") or []
+    new_matches: List[Dict[str, Any]] = []
+    used_slots = set()
+    used_families = set()
+    used_indices = set()
+    enhancer_count = 0
+
+    for pick in vlm_picks:
+        if not isinstance(pick, dict):
+            continue
+        try:
+            raw_id = pick.get("id")
+            if raw_id is not None:
+                m_num = re.search(r"\d+", str(raw_id))
+                one_based = int(m_num.group(0)) if m_num else 0
+            else:
+                one_based = int(pick.get("index", 0))
+            w_raw = float(pick.get("weight", 0.55))
+        except Exception:
+            continue
+        if one_based < 1 or one_based > len(catalog) or one_based in used_indices:
+            continue
+        c = catalog[one_based - 1]
+        slot = c.get("slot", "general")
+        fam = c.get("family") or style_engine.extract_family_key(c.get("filename", ""))
+        if fam and fam in used_families:
+            continue
+        # Always cap base_medium at 1 (even in free-mix mode) & enhancer_fx at 2
+        if slot == "base_medium" and "base_medium" in used_slots:
+            continue
+        if slot == "enhancer_fx" and enhancer_count >= 2:
+            continue
+        if slot_exclusive and slot in used_slots:
+            continue
+        w = min(max(w_raw * float(weight_scale), 0.0), float(max_single_weight))
+        if len(new_matches) > 0 and w < float(min_weight):
+            continue
+        used_indices.add(one_based)
+        used_slots.add(slot)
+        if fam:
+            used_families.add(fam)
+        if slot == "enhancer_fx":
+            enhancer_count += 1
+        new_matches.append({
+            "index": c["index"],
+            "rel_path": c["rel_path"],
+            "filename": c["filename"],
+            "display_name": c["display_name"],
+            "slot": slot,
+            "slot_label": c["slot_label"],
+            "strength_model": round(max(w, float(min_weight)), 2),
+            "strength_clip": 0.0,
+            "raw_similarity": c["raw_similarity"],
+            "tone_similarity": c.get("tone_similarity", 0.0),
+            "composite_score": c["composite_score"],
+            "triggers": c.get("triggers") or [],
+            "civitai_url": c.get("civitai_url"),
+            "preview_paths": c.get("preview_paths") or [],
+            "vlm_reason": str(pick.get("reason") or "").strip(),
+        })
+        if len(new_matches) >= max_loras:
+            break
+
+    updated = dict(local_result)
+    if style_analysis:
+        updated["style_analysis"] = style_analysis
+    if new_matches:
+        # Enforce max_total_weight cap
+        tot = sum(m["strength_model"] for m in new_matches)
+        if tot > float(max_total_weight) and tot > 1e-6:
+            ratio = float(max_total_weight) / tot
+            for m in new_matches:
+                m["strength_model"] = round(m["strength_model"] * ratio, 2)
+        for m in new_matches:
+            m["strength_clip"] = round(m["strength_model"] * float(clip_weight_ratio), 2)
+
+        updated["matches"] = new_matches
+        merged_triggers: List[str] = []
+        for m in new_matches:
+            for t in m["triggers"]:
+                if t not in merged_triggers:
+                    merged_triggers.append(t)
+        updated["trigger_prompt"] = ", ".join(merged_triggers)
+        updated["needs_fallback"] = need_civitai
+
+        lines = [
+            f"【RefStyle 本地识别 + VLM 六维深度终审报告】档案：{updated['profile_name']}｜本地覆盖度：{coverage}/100",
+            f"CSD 拟合度：{updated['fit_score']:.3f}｜状态：{'⚠️ 建议同步查看 C 站推荐' if need_civitai else '✅ 本地匹配达标'}",
+        ]
+        if style_analysis:
+            lbl_map = {
+                "lighting": "光影",
+                "color": "色彩",
+                "brushwork": "笔触",
+                "style": "画风",
+                "shadows": "阴影",
+                "texture": "材质",
+            }
+            lines.append("-" * 42)
+            for ak, azh in lbl_map.items():
+                if style_analysis.get(ak):
+                    lines.append(f"• {azh}：{style_analysis[ak]}")
+        lines.append("-" * 42)
+        for k, m in enumerate(new_matches, 1):
+            rsn = f"\n   终审理由: {m['vlm_reason']}" if m.get("vlm_reason") else ""
+            lines.append(
+                f"{k}. [{m['slot_label']}] {m['display_name']}\n"
+                f"   文件: {m['rel_path']}\n"
+                f"   权重: Model={m['strength_model']:.2f} / CLIP={m['strength_clip']:.2f} | CSD={m['raw_similarity']:.3f}{rsn}"
+            )
+        if updated["trigger_prompt"]:
+            lines.append("-" * 42)
+            lines.append(f"建议触发词：{updated['trigger_prompt']}")
+        updated["report"] = "\n".join(lines)
+
+    vlm_meta = {
+        "local_coverage": coverage,
+        "need_civitai": need_civitai,
+        "style_analysis": style_analysis,
+        "broad_tags": broad,
+        "specific_terms": specific,
+        "keywords": keywords[:4],
+        "style_prompt": style_prompt,
+    }
+    return updated, vlm_meta
+
+
+# ---------------------------------------------------------------------------
+# Civitai REST API Retrieval + Concurrent Preview Fetch + Local CSD Rerank
+# ---------------------------------------------------------------------------
+
+def _resize_civitai_url(url: str, width: int = 384) -> str:
+    if "image.civitai.com" in url:
+        if "/original=true/" in url:
+            return url.replace("/original=true/", f"/width={width}/")
+        if re.search(r"/width=\d+/", url):
+            return re.sub(r"/width=\d+/", f"/width={width}/", url)
+    return url
+
+
+def _pick_sfw_preview_urls(images: Sequence[Dict[str, Any]], max_imgs: int = 2) -> List[str]:
+    urls: List[str] = []
+    for im in images or []:
+        u = str(im.get("url") or "").strip()
+        if not u:
+            continue
+        t = str(im.get("type") or "image").lower()
+        if t == "video" or u.lower().endswith((".mp4", ".webm", ".mov")):
+            continue
+        nsfw = im.get("nsfwLevel", 1)
+        if isinstance(nsfw, str):
+            nsfw = {"None": 1, "Soft": 2, "Mature": 4, "X": 8}.get(nsfw, 1)
+        if int(nsfw) <= 2:
+            urls.append(u)
+            if len(urls) >= max_imgs:
+                break
+    return urls
+
+
+def _fetch_civitai_candidates(
+    keywords: Sequence[str],
+    base_model: str = "Krea 2",
+    limit_per_kw: int = 10,
+    max_total_candidates: int = 18,
+) -> List[Dict[str, Any]]:
+    cfg = config_manager.load_raw_config()
+    proxies = config_manager.get_requests_proxies(cfg)
+    civ_key = str(cfg.get("civitai_api_key") or "").strip()
+    allow_soft = bool(cfg.get("allow_soft_nsfw_search", True))
+
+    headers = {"User-Agent": _HTTP_UA, "Accept": "application/json"}
+    if civ_key:
+        headers["Authorization"] = f"Bearer {civ_key}"
+
+    dedup: Dict[int, Dict[str, Any]] = {}
+    bm = (base_model or "").strip()
+
+    for kw in keywords:
+        q = str(kw or "").strip()
+        if not q:
+            continue
+        # IMPORTANT Civitai API constraint: NEVER pass `page` when `query` is present!
+        params: Dict[str, Any] = {
+            "types": "LORA",
+            "query": q,
+            "sort": "Most Downloaded",
+            "limit": min(max(int(limit_per_kw), 1), 20),
+            "primaryFileOnly": "true",
+        }
+        if not allow_soft:
+            params["nsfw"] = "false"
+        if bm and bm.lower() != "all":
+            params["baseModels"] = bm
+
+        try:
+            r = requests.get(CIVITAI_MODELS_API, params=params, headers=headers, proxies=proxies, timeout=20)
+            if r.status_code != 200:
+                continue
+            items = (r.json() or {}).get("items") or []
+        except Exception:
+            continue
+
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            # Filter out obvious character/celebrity models when tags explicitly mark character-only
+            tags_low = {str(t).lower() for t in (m.get("tags") or [])}
+            if "character" in tags_low and "style" not in tags_low and "concept" not in tags_low:
+                continue
+
+            versions = m.get("modelVersions") or []
+            if not versions:
+                continue
+            # Prefer a version matching requested base_model if specified
+            chosen_ver = None
+            if bm and bm.lower() != "all":
+                for v in versions:
+                    if str(v.get("baseModel") or "").lower() == bm.lower():
+                        chosen_ver = v
+                        break
+            if chosen_ver is None:
+                chosen_ver = versions[0]
+
+            vid = int(chosen_ver.get("id") or 0)
+            if not vid or vid in dedup:
+                continue
+
+            preview_urls = _pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=2)
+            if not preview_urls:
+                continue
+
+            files = chosen_ver.get("files") or []
+            dl_url = ""
+            file_size_mb = 0.0
+            for f in files:
+                if f.get("primary") or f.get("type") == "Model":
+                    dl_url = str(f.get("downloadUrl") or "")
+                    file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
+                    break
+            if not dl_url:
+                dl_url = f"https://civitai.com/api/download/models/{vid}"
+
+            mid = int(m.get("id") or 0)
+            tw = [str(w).strip() for w in (chosen_ver.get("trainedWords") or []) if str(w).strip()][:5]
+            dedup[vid] = {
+                "model_id": mid,
+                "version_id": vid,
+                "name": str(m.get("name") or f"Model {mid}"),
+                "version_name": str(chosen_ver.get("name") or ""),
+                "base_model": str(chosen_ver.get("baseModel") or ""),
+                "trained_words": tw,
+                "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
+                "size_mb": file_size_mb,
+                "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
+                "download_url": dl_url,
+                "preview_urls": preview_urls,
+                "matched_query": q,
+            }
+            if len(dedup) >= max_total_candidates:
+                break
+        if len(dedup) >= max_total_candidates:
+            break
+
+    return list(dedup.values())
+
+
+def _download_preview_pil(url: str, proxies: Optional[Dict[str, str]]) -> Optional[Image.Image]:
+    resized = _resize_civitai_url(url, width=384)
+    for target in ([resized, url] if resized != url else [url]):
+        try:
+            r = requests.get(target, headers={"User-Agent": _HTTP_UA}, proxies=proxies, timeout=15)
+            if r.status_code == 200 and len(r.content) > 500:
+                return Image.open(io.BytesIO(r.content)).convert("RGB")
+        except Exception:
+            continue
+    return None
+
+
+def search_and_rerank_civitai(
+    reference_image: Image.Image,
+    keywords: Sequence[str],
+    base_model: str = "Krea 2",
+    top_k: int = 5,
+    ref_style_vec: Optional[np.ndarray] = None,
+    style_prompt: str = "",
+) -> Dict[str, Any]:
+    """
+    Search Civitai for candidate style LoRAs matching `keywords` & `base_model`,
+    download up to 2 previews concurrently per LoRA, encode in one GPU batch via local CSD,
+    and return Top-K ranked by Max-Pooling true visual similarity.
+    """
+    t0 = time.perf_counter()
+    cands = _fetch_civitai_candidates(keywords, base_model=base_model, limit_per_kw=10, max_total_candidates=18)
+
+    # Graceful fallback to `All` baseModels if a very new base model returned 0 candidates
+    fallback_note = ""
+    if not cands and base_model and base_model.lower() != "all":
+        cands = _fetch_civitai_candidates(keywords, base_model="All", limit_per_kw=10, max_total_candidates=15)
+        if cands:
+            fallback_note = f"（底模 '{base_model}' 暂无直接结果，已自动放宽到全底模检索供参考）"
+
+    if not cands:
+        return {
+            "ok": True,
+            "keywords": list(keywords),
+            "base_model": base_model,
+            "style_prompt": style_prompt,
+            "results": [],
+            "elapsed_sec": round(time.perf_counter() - t0, 2),
+            "report": f"【C 站在线兜底】关键词 {list(keywords)}（底模：{base_model}）未检索到可用风格 LoRA。"
+                      + (f"\n备用纯画风提示词：{style_prompt}" if style_prompt else ""),
+        }
+
+    cfg = config_manager.load_raw_config()
+    proxies = config_manager.get_requests_proxies(cfg)
+
+    # Concurrent download of up to 2 preview images per candidate
+    fetch_jobs: List[Tuple[int, int, str]] = []
+    for ci, c in enumerate(cands):
+        for pi, u in enumerate(c["preview_urls"]):
+            fetch_jobs.append((ci, pi, u))
+
+    fetched_map: Dict[Tuple[int, int], Image.Image] = {}
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        futs = {pool.submit(_download_preview_pil, u, proxies): (ci, pi) for ci, pi, u in fetch_jobs}
+        for fut in as_completed(futs):
+            key = futs[fut]
+            im = fut.result()
+            if im is not None:
+                fetched_map[key] = im
+
+    # Encode all fetched candidate previews in a single local CSD GPU pass
+    enc = style_engine.get_encoder()
+    if ref_style_vec is None:
+        ref_style_vec, _ = enc.encode_single(reference_image, multiscale=True, auto_download=True)
+
+    flat_keys = sorted(fetched_map.keys())
+    flat_imgs = [fetched_map[k] for k in flat_keys]
+    if flat_imgs:
+        cand_vecs, _ = enc.encode_images_batch(flat_imgs, multiscale=False, auto_download=True)
+        sims = cand_vecs @ ref_style_vec
+    else:
+        sims = np.zeros((0,), dtype=np.float32)
+
+    # Max-Pooling per candidate across its downloaded previews
+    best_by_cand: Dict[int, Tuple[float, Image.Image, str]] = {}
+    for pos, (ci, pi) in enumerate(flat_keys):
+        sc = float(sims[pos])
+        if ci not in best_by_cand or sc > best_by_cand[ci][0]:
+            best_by_cand[ci] = (sc, flat_imgs[pos], cands[ci]["preview_urls"][pi])
+
+    ranked: List[Dict[str, Any]] = []
+    for ci, (sc, best_im, best_url) in sorted(best_by_cand.items(), key=lambda kv: -kv[1][0])[:top_k]:
+        c = dict(cands[ci])
+        c["visual_similarity"] = round(sc, 4)
+        c["best_preview_url"] = _resize_civitai_url(best_url, width=384)
+        c["preview_b64"] = "data:image/jpeg;base64," + _pil_to_jpeg_b64(best_im, max_side=320, quality=80)
+        ranked.append(c)
+
+    elapsed = round(time.perf_counter() - t0, 2)
+    lines = [
+        f"【C 站在线风格推荐 Top {len(ranked)}】底模：{base_model}{fallback_note}｜关键词：{', '.join(keywords)}｜耗时 {elapsed}s",
+    ]
+    if style_prompt:
+        lines.append(f"VLM 拆解纯画风词：{style_prompt}")
+    lines.append("-" * 42)
+    for rank, item in enumerate(ranked, 1):
+        tw_s = f" | 触发词: {', '.join(item['trained_words'])}" if item["trained_words"] else ""
+        lines.append(
+            f"{rank}. {item['name']} ({item['base_model']} · {item['size_mb']}MB)\n"
+            f"   CSD视觉相似度: {item['visual_similarity']:.3f} | 下载量: {item['downloads']}{tw_s}\n"
+            f"   页面: {item['civitai_url']}\n"
+            f"   直链: {item['download_url']}"
+        )
+
+    return {
+        "ok": True,
+        "keywords": list(keywords),
+        "base_model": base_model,
+        "style_prompt": style_prompt,
+        "results": ranked,
+        "elapsed_sec": elapsed,
+        "report": "\n".join(lines),
+    }
+
+
+def run_online_pipeline(
+    reference_image: Image.Image,
+    local_result: Dict[str, Any],
+    online_mode: str = "fallback_only",
+    civitai_base_model: str = "Krea 2",
+    max_loras: int = 8,
+    max_single_weight: float = 1.00,
+    max_total_weight: float = 3.50,
+    min_weight: float = 0.15,
+    clip_weight_ratio: float = 0.6,
+    slot_exclusive: bool = True,
+    weight_scale: float = 1.0,
+    provider_override: Optional[str] = None,
+    manual_query: str = "",
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Orchestrate online enhancement / Civitai fallback with strict graceful degradation.
+    Never crashes local generation if API key is missing, network fails, or model lacks vision.
+    """
+    mode = (online_mode or "fallback_only").strip().lower()
+    updated_local = local_result
+    vlm_meta: Dict[str, Any] = {}
+    vlm_warning = ""
+
+    # 1) Optional manual keyword override (works even without VLM API key!)
+    manual_kws = [x.strip() for x in re.split(r"[,;\n]+", manual_query or "") if x.strip()]
+    if manual_kws:
+        civitai_res = search_and_rerank_civitai(
+            reference_image,
+            keywords=manual_kws[:4],
+            base_model=civitai_base_model,
+            top_k=5,
+            ref_style_vec=local_result.get("ref_style_vec"),
+        )
+        return updated_local, civitai_res
+
+    # 2) Hybrid Rerank Mode: let VLM visually inspect Reference + Local Top-6 first
+    if mode == "hybrid_rerank":
+        try:
+            updated_local, vlm_meta = hybrid_rerank_local_with_vlm(
+                reference_image,
+                local_result,
+                max_loras=max_loras,
+                max_single_weight=max_single_weight,
+                max_total_weight=max_total_weight,
+                min_weight=min_weight,
+                clip_weight_ratio=clip_weight_ratio,
+                slot_exclusive=slot_exclusive,
+                weight_scale=weight_scale,
+                provider_override=provider_override,
+            )
+        except Exception as e:
+            vlm_warning = _sanitize_error_msg(str(e))
+            return updated_local, {
+                "ok": False,
+                "triggered": True,
+                "results": [],
+                "report": f"【在线模式已平滑降级为纯本地结果】VLM 终审未执行：{vlm_warning}",
+            }
+
+        if not vlm_meta.get("need_civitai", False):
+            return updated_local, {
+                "ok": True,
+                "triggered": False,
+                "style_prompt": vlm_meta.get("style_prompt", ""),
+                "results": [],
+                "report": f"【VLM 视觉终审通过】本地覆盖度 {vlm_meta.get('local_coverage', 0)}/100，无需搜索 C 站外部 LoRA。"
+                          + (f"\n辅助画风词：{vlm_meta['style_prompt']}" if vlm_meta.get("style_prompt") else ""),
+            }
+
+    # 3) Fallback-Only Mode: skip online call completely if local fit >= threshold
+    elif not local_result.get("needs_fallback", False):
+        return updated_local, {
+            "ok": True,
+            "triggered": False,
+            "results": [],
+            "report": f"本地综合拟合度 {local_result.get('fit_score', 0):.3f} ≥ 阈值 {local_result.get('fallback_threshold', 0.55):.2f}，未触发在线兜底（0 费用）。",
+        }
+
+    # 4) Extract style keywords via VLM (if not already obtained in hybrid_rerank)
+    keywords = vlm_meta.get("keywords") or []
+    style_prompt = vlm_meta.get("style_prompt") or ""
+    if not keywords:
+        try:
+            ext = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
+            keywords = ext.get("keywords") or []
+            style_prompt = ext.get("style_prompt") or ""
+        except Exception as e:
+            vlm_warning = _sanitize_error_msg(str(e))
+            return updated_local, {
+                "ok": False,
+                "triggered": True,
+                "results": [],
+                "report": f"【在线兜底已平滑降级】VLM 抽词失败：{vlm_warning}\n提示：你仍可在侧边栏输入自定义英文画风词直接免 VLM 检索 C 站。",
+            }
+
+    if not keywords:
+        return updated_local, {
+            "ok": False,
+            "triggered": True,
+            "results": [],
+            "report": "【在线兜底】VLM 未返回有效画风关键词。",
+        }
+
+    # 5) Civitai search + Local CSD Visual Rerank Top 5
+    try:
+        civitai_res = search_and_rerank_civitai(
+            reference_image,
+            keywords=keywords,
+            base_model=civitai_base_model,
+            top_k=5,
+            ref_style_vec=updated_local.get("ref_style_vec"),
+            style_prompt=style_prompt,
+        )
+        civitai_res["triggered"] = True
+        return updated_local, civitai_res
+    except Exception as e:
+        return updated_local, {
+            "ok": False,
+            "triggered": True,
+            "results": [],
+            "report": f"【C 站检索异常】{_sanitize_error_msg(str(e))}",
+        }

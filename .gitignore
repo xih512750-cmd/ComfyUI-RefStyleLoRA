@@ -1,0 +1,16 @@
+# Secrets & user local configs (NEVER commit API keys!)
+config.json
+secrets.json
+*.secrets.json
+.env
+.env.*
+
+# Runtime index cache & temporary files
+index_cache/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.log
+.DS_Store
+Thumbs.db

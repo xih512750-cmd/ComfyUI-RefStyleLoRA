@@ -239,6 +239,71 @@ function injectStyles() {
       word-break: break-word;
     }
     .rsl-lora-meta { font-size: 11px; color: #94a3b8; margin-top: 2px; line-height: 1.4; }
+    .rsl-civ-verdict {
+      font-size: 11.5px;
+      line-height: 1.45;
+      padding: 6px 8px;
+      border-radius: 7px;
+      font-weight: 600;
+    }
+    .rsl-civ-verdict.tone-replace {
+      background: rgba(245, 158, 11, 0.14);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      color: #fde68a;
+    }
+    .rsl-civ-verdict.tone-add {
+      background: rgba(14, 165, 233, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.42);
+      color: #bae6fd;
+    }
+    .rsl-civ-verdict.tone-keep {
+      background: rgba(16, 185, 129, 0.13);
+      border: 1px solid rgba(52, 211, 153, 0.40);
+      color: #a7f3d0;
+    }
+    .rsl-rank-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin-bottom: 3px;
+    }
+    .rsl-rank-badge {
+      display: inline-flex;
+      align-items: center;
+      padding: 1px 6px;
+      border-radius: 5px;
+      font-size: 10.5px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .rsl-rank-1 { background: rgba(245,158,11,0.22); border: 1px solid rgba(251,191,36,0.55); color: #fde68a; }
+    .rsl-rank-2 { background: rgba(148,163,184,0.22); border: 1px solid rgba(203,213,225,0.45); color: #e2e8f0; }
+    .rsl-rank-3 { background: rgba(217,119,6,0.20); border: 1px solid rgba(251,146,60,0.45); color: #fed7aa; }
+    .rsl-rank-n { background: rgba(51,65,85,0.45); border: 1px solid #475569; color: #cbd5e1; }
+    .rsl-act-box {
+      margin-top: 4px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      font-size: 10.8px;
+      line-height: 1.4;
+    }
+    .rsl-act-replace {
+      background: rgba(245,158,11,0.12);
+      border: 1px solid rgba(251,191,36,0.38);
+      color: #fde68a;
+    }
+    .rsl-act-add {
+      background: rgba(14,165,233,0.11);
+      border: 1px solid rgba(56,189,248,0.35);
+      color: #bae6fd;
+    }
+    .rsl-act-keep {
+      background: rgba(51,65,85,0.32);
+      border: 1px solid rgba(100,116,139,0.35);
+      color: #94a3b8;
+    }
     .rsl-slider-row {
       display: flex;
       align-items: center;
@@ -1440,7 +1505,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.7.3";
+  const FRONTEND_VERSION = "1.7.4";
   const state = {
     imageB64: "",
     refNaturalW: 0,
@@ -1517,7 +1582,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.3</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.4</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <button class="rsl-btn rsl-btn-sm" data-act="open-gallery" data-role="gallery-btn" title="打开大屏可视化风格走廊（72 套精选实战大片 · 0 API 纯离线一键出图 + 收藏本地图）" style="border-color:rgba(56,189,248,0.48); background:rgba(14,116,144,0.22); color:#bae6fd;">🏛️ 走廊</button>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
@@ -1529,7 +1594,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.7.3，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>风格走廊单人换角防双人修复、本地已装自动召回与视觉质检精修可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.7.4，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>C 站并发视觉排名榜单与自动替换原有 LoRA 功能可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -1907,10 +1972,11 @@ function renderRefStylePanel(container) {
       </div>
     </div>
 
-    <!-- Civitai / Multi-Platform Online Recommendations (Only shown when needed) -->
+    <!-- Civitai / Multi-Platform Online Recommendations Leaderboard (Only shown when needed) -->
     <div class="rsl-card rsl-hidden" data-role="civitai-card">
-      <span class="rsl-card-title" style="color:#fcd34d;" data-role="civitai-title">🌐 在线画风 LoRA 推荐</span>
-      <div data-role="civitai-note" style="font-size:11.5px; color:#cbd5e1; white-space:pre-wrap;"></div>
+      <span class="rsl-card-title" style="color:#fcd34d;" data-role="civitai-title">🏆 在线画风推荐榜单</span>
+      <div data-role="civitai-verdict" class="rsl-civ-verdict rsl-hidden"></div>
+      <div data-role="civitai-note" style="font-size:11px; color:#94a3b8; white-space:pre-wrap;"></div>
       <div data-role="civitai-list" style="display:flex; flex-direction:column; gap:6px;"></div>
       <div data-role="civitai-links" class="rsl-btn-row" style="gap:5px;"></div>
     </div>
@@ -2989,10 +3055,11 @@ function renderRefStylePanel(container) {
       renderEditableStyleMatchesList(data.base_model_label || "");
     }
 
-    // Civitai / Multi-Platform Online Recommendations Card
+    // Civitai / Multi-Platform Online Recommendations Leaderboard Card
     const civCard = $('[data-role="civitai-card"]');
     const civList = $('[data-role="civitai-list"]');
     const civNote = $('[data-role="civitai-note"]');
+    const civVerdict = $('[data-role="civitai-verdict"]');
     const civLinks = $('[data-role="civitai-links"]');
     const civTitle = $('[data-role="civitai-title"]');
     const civ = data.civitai || {};
@@ -3002,38 +3069,85 @@ function renderRefStylePanel(container) {
     const hasSearchLinks = Boolean(slinks.civitai_search || slinks.huggingface_search || slinks.liblib_search);
     if ((civ.results && civ.results.length > 0) || (civ.triggered && hasSearchLinks)) {
       if (civTitle) {
+        const rankSuffix = civ.vlm_ranked ? " · 视觉去噪精选" : "";
         civTitle.textContent = civ.base_model
-          ? `🌐 在线画风推荐（${civ.base_model}）`
-          : "🌐 在线画风推荐";
+          ? `🏆 在线画风推荐榜单（${civ.base_model}${rankSuffix}）`
+          : `🏆 在线画风推荐榜单${rankSuffix}`;
+      }
+      if (civVerdict) {
+        const sumText = String(civ.replacement_summary || "").trim();
+        if (sumText) {
+          const tone = ["replace", "add", "keep"].includes(civ.verdict_tone) ? civ.verdict_tone : "keep";
+          civVerdict.className = `rsl-civ-verdict tone-${tone}`;
+          civVerdict.textContent = sumText;
+        } else {
+          civVerdict.className = "rsl-civ-verdict rsl-hidden";
+          civVerdict.textContent = "";
+        }
       }
       const noteParts = [];
       if (civ.recall_note) noteParts.push(civ.recall_note);
       if (civ.platform_note) noteParts.push(civ.platform_note);
       if (civ.style_prompt) noteParts.push(`提取画风词：${civ.style_prompt}`);
       else if (civ.keywords?.length) noteParts.push(`检索关键词：${civ.keywords.join(", ")}`);
+      if (civ.elapsed_sec) noteParts.push(`检索耗时 ${civ.elapsed_sec}s`);
       civNote.textContent = noteParts.join("\n");
 
-      for (const item of civ.results || []) {
+      const rankMedals = { 1: "🥇 #1", 2: "🥈 #2", 3: "🥉 #3" };
+      (civ.results || []).forEach((item, idx) => {
         const crow = document.createElement("div");
         crow.className = "rsl-lora-item";
+        const rankNum = Number(item.rank || idx + 1);
+        const rankCls = rankNum <= 3 ? `rsl-rank-${rankNum}` : "rsl-rank-n";
+        const rankLabel = rankMedals[rankNum] || `#${rankNum}`;
+        const scoreVal = Number(item.vlm_fit_score ?? Math.round(Number(item.visual_similarity || 0) * 100));
+        const scoreLabel = civ.vlm_ranked ? `视觉 ${scoreVal}分` : `色调 ${scoreVal}%`;
+        const recWeight = Number(item.recommended_weight || 0.6);
         const tw = (item.trained_words || []).join(", ");
         const prevSrc = String(item.preview_b64 || "").startsWith("data:image/") ? escapeHtml(item.preview_b64) : "";
         const vidKey = `style:${item.version_id || item.model_id || item.name}`;
         state.civitaiInstallItems[vidKey] = { ...item, category: "style" };
         const isInstalled = Boolean(item.already_installed);
-        const actionBtnHtml = isInstalled
-          ? `<span class="rsl-pill rsl-pill-ok" title="本地已安装：${escapeHtml(item.local_rel_path || item.local_display_name || "")}">${item.auto_recalled ? "✅ 本地已有 · 已自动召回挂载" : "✅ 本地库已安装"}</span>`
-          : `<button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载 .safetensors + 封面 + .civitai.info，并自动增量扫库 + AI 六维补档，立即可用">⬇️ 一键安装入库</button>`;
+        const act = isInstalled ? "installed_local" : String(item.replacement_action || "keep");
+
+        let decisionBoxHtml = "";
+        if (isInstalled) {
+          decisionBoxHtml = `<div class="rsl-act-box" style="background:rgba(16,185,129,0.12); border:1px solid rgba(52,211,153,0.35); color:#6ee7b7;"><b>✅ 本地已有</b>${item.auto_recalled ? " · 已自动召回挂载进上方配方" : " · 无需重复下载"}${item.fit_reason ? `<br/>${escapeHtml(item.fit_reason)}` : ""}</div>`;
+        } else if (act === "replace" && item.replace_target_name) {
+          decisionBoxHtml = `<div class="rsl-act-box rsl-act-replace"><b>🔄 建议替换原有《${escapeHtml(item.replace_target_name)}》</b>${item.replace_reason ? `<br/>${escapeHtml(item.replace_reason)}` : ""}</div>`;
+        } else if (act === "add") {
+          decisionBoxHtml = `<div class="rsl-act-box rsl-act-add"><b>➕ 建议补缺新增（不替换原有）</b>${item.fit_reason ? `<br/>${escapeHtml(item.fit_reason)}` : ""}</div>`;
+        } else {
+          decisionBoxHtml = `<div class="rsl-act-box rsl-act-keep"><b>⏸️ 暂不建议更换（原有已够用 / 仅备选）</b>${item.fit_reason ? `<br/>${escapeHtml(item.fit_reason)}` : ""}</div>`;
+        }
+
+        let actionBtnHtml = "";
+        if (isInstalled) {
+          actionBtnHtml = `<span class="rsl-pill rsl-pill-ok" title="本地已安装：${escapeHtml(item.local_rel_path || item.local_display_name || "")}">${item.auto_recalled ? "✅ 已自动召回挂载" : "✅ 本地库已安装"}</span>`;
+        } else if (act === "replace" && item.replace_target_name) {
+          actionBtnHtml = `<button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" style="border-color:rgba(251,191,36,0.65); color:#fde68a;" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载入库后自动取消勾选原本地《${escapeHtml(item.replace_target_name)}》并换上此款">🔄 一键安装并替换原 LoRA</button>`;
+        } else if (act === "add") {
+          actionBtnHtml = `<button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载 .safetensors + 封面 + .civitai.info，并自动增量扫库 + AI 补档加入配方">⬇️ 一键安装入库</button>`;
+        } else {
+          actionBtnHtml = `<button type="button" class="rsl-btn rsl-btn-sm" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="原有配方已足够，若仍想尝鲜可点击下载作为备选">⬇️ 仍安装作备选</button>`;
+        }
+
         crow.innerHTML = `
           ${prevSrc ? `<img class="rsl-lora-thumb" src="${prevSrc}" alt="" />` : `<div class="rsl-lora-thumb">🌐</div>`}
           <div>
+            <div class="rsl-rank-row">
+              <span class="rsl-rank-badge ${rankCls}">${rankLabel}</span>
+              <span class="rsl-pill ${scoreVal >= 80 ? "rsl-pill-ok" : scoreVal >= 65 ? "rsl-pill-warn" : ""}" style="padding:1px 6px; font-size:10px;">${scoreLabel}</span>
+              <span style="font-size:10.5px; color:#94a3b8;">建议权重 ${recWeight.toFixed(2)}</span>
+            </div>
             <div class="rsl-lora-name">${escapeHtml(item.name)}</div>
             <div class="rsl-lora-meta">
               <b style="color:#6ee7b7;">${escapeHtml(item.base_model)}</b> · ${escapeHtml(item.size_mb)}MB · 下载 ${escapeHtml(item.downloads)}
               ${isInstalled && item.local_rel_path ? `<br/><span style="color:#6ee7b7;">本地文件: ${escapeHtml(item.local_rel_path)}</span>` : ""}
               ${tw ? `<br/>触发词: <span style="color:#93c5fd;">${escapeHtml(tw)}</span>` : ""}
             </div>
-            <div class="rsl-btn-row" style="margin-top:4px; gap:6px;">
+            ${decisionBoxHtml}
+            <div class="rsl-btn-row" style="margin-top:5px; gap:6px;">
               ${actionBtnHtml}
               <a class="rsl-link" href="${safeHttpUrl(item.civitai_url)}" target="_blank" rel="noopener noreferrer">原页 ↗</a>
               ${isInstalled ? "" : `<a class="rsl-link" style="color:#94a3b8;" href="${safeHttpUrl(item.download_url)}" target="_blank" rel="noopener noreferrer">浏览器下载 ↓</a>`}
@@ -3041,7 +3155,7 @@ function renderRefStylePanel(container) {
           </div>
         `;
         civList.appendChild(crow);
-      }
+      });
       if (hasSearchLinks) {
         civLinks.innerHTML = [
           slinks.huggingface_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(slinks.huggingface_search)}" target="_blank" rel="noopener noreferrer">🤗 HuggingFace 搜 LoRA ↗</a>` : "",
@@ -3161,25 +3275,55 @@ function renderRefStylePanel(container) {
         auto_enrich_note: true,
       });
       if (res.ok && res.installed_lora) {
-        const inst = { ...res.installed_lora, checked: true };
+        const recW = Number(item.recommended_weight);
+        const inst = {
+          ...res.installed_lora,
+          checked: true,
+          ...(Number.isFinite(recW) && recW >= 0.15 && recW <= 1.0
+            ? { strength_model: Number(recW.toFixed(2)), strength_clip: Number((recW * 0.6).toFixed(2)) }
+            : {}),
+        };
+        let replacedOldName = "";
         if (inst.category === "character") {
           const existsIdx = state.editedCharMatches.findIndex((x) => x.filename === inst.filename);
           if (existsIdx >= 0) state.editedCharMatches[existsIdx] = inst;
           else state.editedCharMatches.push(inst);
         } else {
+          // If this leaderboard recommendation explicitly replaces a specific existing local LoRA, uncheck that target cleanly!
+          if (item.replacement_action === "replace" && (item.replace_target_filename || item.replace_target_rel_path)) {
+            const normP = (s) => String(s || "").replace(/\\/g, "/").toLowerCase();
+            const tRel = normP(item.replace_target_rel_path);
+            const tFn = String(item.replace_target_filename || "").toLowerCase();
+            const oldItem = state.editedMatches.find(
+              (m) =>
+                (tRel && normP(m.rel_path) === tRel) ||
+                (tFn && String(m.filename || "").toLowerCase() === tFn)
+            );
+            if (oldItem) {
+              oldItem.checked = false;
+              replacedOldName = oldItem.display_name || oldItem.filename || item.replace_target_name || "";
+              oldItem.vlm_reason = `🔄 已由新装《${inst.display_name || inst.filename}》替换（已自动取消勾选）`;
+            }
+          }
           const existsIdx = state.editedMatches.findIndex((x) => x.filename === inst.filename);
           if (existsIdx >= 0) state.editedMatches[existsIdx] = inst;
-          else state.editedMatches.push(inst);
+          else state.editedMatches.unshift(inst);
           renderEditableStyleMatchesList(bm.displayName);
           const badge = $('[data-role="fit-badge"]');
           if (badge) {
+            const activeCnt = state.editedMatches.filter((m) => m.checked).length;
             badge.className = "rsl-pill rsl-pill-ok";
-            badge.textContent = `${bm.displayName} · 已含新装 ${state.editedMatches.length} 款`;
+            badge.textContent = replacedOldName
+              ? `${bm.displayName} · 已替换并启用 ${activeCnt} 款`
+              : `${bm.displayName} · 已含新装 ${activeCnt} 款`;
           }
         }
-        btn.textContent = "✅ 已入库并加入配方";
+        btn.textContent = replacedOldName ? "✅ 已安装并替换原 LoRA" : "✅ 已入库并加入配方";
         const tokStr = recordAndFormatTokens(res.token_usage);
-        showToast("main-msg", `${res.report}${tokStr}\n已自动勾选加入当前配方，可直接点「⚡ 写入画布」（若画布原生下拉尚未刷出新文件，可按 R 刷新节点定义）。`, "ok");
+        const swapMsg = replacedOldName
+          ? `\n🔄 已自动取消勾选原本地《${replacedOldName}》并换上新装《${inst.display_name || inst.filename}》（权重 ${inst.strength_model}），点「⚡ 写入画布」立即生效！`
+          : `\n已自动勾选加入当前配方，可直接点「⚡ 写入画布」（若画布原生下拉尚未刷出新文件，可按 R 刷新节点定义）。`;
+        showToast("main-msg", `${res.report}${tokStr}${swapMsg}`, "ok");
         await refreshStatus();
       } else {
         btn.disabled = false;

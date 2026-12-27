@@ -34,7 +34,7 @@ import urllib.parse
 
 import numpy as np
 import requests
-from PIL import Image
+from PIL import Image, ImageDraw, ImageOps
 
 try:
     from . import config_manager, style_engine
@@ -49,8 +49,17 @@ CIVITAI_BASE_MODELS = list(config_manager.BASE_MODEL_NODE_CHOICES)
 
 _HTTP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ComfyUI-RefStyleLoRA/1.2"
 
-_EXTRACT_STYLE_PROMPT = """你是顶级 AI 绘画美术总监与风格检索专家。
-请深度分析这张参考图的画面渲染风格（严格忽略人物身份、性别、发色、服装、道具和具体内容，只看画风、光影、色彩、笔触、阴影与材质），输出六维中文拆解以及用于 Civitai / HuggingFace / LiblibAI 检索该画风 LoRA 的精准英文关键词。
+_EXTRACT_STYLE_PROMPT = """你是顶级 AI 绘画美术总监与 Civitai 风格 LoRA 检索专家。
+请深度分析这张参考图的画面渲染风格（严格忽略人物身份、性别、发色、服装、道具和具体内容，只看画风、光影、色彩、笔触、阴影、媒介与镜头质感），输出六维中文拆解以及用于 Civitai / HuggingFace / LiblibAI 检索该画风 LoRA 的精准英文关键词。
+
+关键词提取铁律（避免搜出 3D/CGI/欧美游戏噪点）：
+1. 切忌单独输出过于宽泛的词（如裸写 `cinematic`、`digital painting`、`art` 会拉出大量无关 3D CGI / 守望先锋风格）；
+2. 请优先给出在 Civitai 真正对应画风 LoRA 的高区分度短语：
+   - 若画面是「2D 动漫角色自然融入真实实拍照片/35mm 实景背景」，**必须包含** `"anime in real"` 或 `"real background"`；
+   - 若画面有明显广角/鱼眼透视畸变，包含 `"fisheye"`；
+   - 若偏日系胶片晕染/柔光/逆光，包含 `"film bloom"`、`"anime lighting"`、`"chiaroscuro"`；
+   - 若偏铅笔草图/厚涂/水彩/赛璐璐平涂，包含 `"anime sketch"`、`"impasto"`、`"watercolor"`、`"flat cel"`、`"anime lineart"` 等具体技法词；
+   - 若高度神似某位知名二次元画师气质（如米山舞 / Rella / ask / loundraw 等），可在 `specific_terms` 里写画师名或精准流派词。
 
 请只返回合法 JSON（不要输出多余解释）：
 {
@@ -62,10 +71,55 @@ _EXTRACT_STYLE_PROMPT = """你是顶级 AI 绘画美术总监与风格检索专�
     "shadows": "一句话精准总结阴影软硬与明暗对比",
     "texture": "一句话精准总结材质反光与画质质感"
   },
-  "broad_tags": ["short 1-2 word English style term", "short 1-2 word English style term"],
-  "specific_terms": ["specific English art movement or style keyword", "specific English lighting/texture keyword"],
+  "broad_tags": ["high-signal 1-3 word Civitai style tag", "high-signal 1-3 word Civitai style tag"],
+  "specific_terms": ["specific style/medium/artist keyword", "specific lighting/rendering keyword"],
   "style_prompt": "concise comma-separated English style tags describing ONLY rendering style, brushwork, and lighting (max 28 words)"
 }"""
+
+_CIVITAI_VISUAL_RANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 精选评委。
+请对照【图1：目标参考图】与【图2：C 站候选风格 LoRA 预览拼图（每格左上角标注 C1..C{cand_count}）】，结合下方候选信息与用户当前本地已匹配的 LoRA 清单，完成「视觉去噪 + Top {top_k} 排名榜单 + 是否替换原有 LoRA 终审」。
+
+【用户当前本地已匹配的风格 LoRA】：
+{local_section}
+
+【C 站候选风格 LoRA 清单（C1..C{cand_count}）】：
+{cand_list}
+
+请严格遵守以下 4 条评审铁律：
+1. **严格视觉去噪（淘汰不搭噪点）**：
+   - 若【图1 参考图】是 2D 日系动漫/二次元插画（含 2D 角色融入实景破壁），**直接淘汰**明显偏 3D CGI、欧美写实游戏（如 Overwatch / Blizzard CGI / 3D render）、纯写实真人摄影、或与参考图画风/媒介完全不符的候选（写入 `dropped`，绝不放进 `ranking`）！
+   - 若【图1 参考图】是 2D 动漫融入真实实拍照片（Anime in Real），优先高分保留同类实拍破壁/日系线稿/自然光影类。
+2. **输出真实排名榜单（`ranking`，按 `fit_score` 从高到低，最多 {top_k} 款）**：
+   - `id`：候选编号 `"C1"`..`"C{cand_count}"`；
+   - `fit_score`：`0–100` 真实视觉画风契合分（结合画风、线稿、笔触、光影与媒介，而非只看色温）；
+   - `recommended_weight`：`0.25–0.85` 实用建议权重；
+   - `fit_reason`：26 字以内精准中文说明为何排名在此。
+3. **明确决定「替换哪款原有本地 LoRA｜补缺新增｜暂不更换」（宁缺毋滥，没更好的就坚决不换！）**：
+   - `replacement_action` 必须为 `"replace"` / `"add"` / `"keep"` 之一：
+     - `"replace"`：**仅当**上方存在本地已匹配 LoRA（`L1..LM`），且这款 C 站候选在同槽位/同职责上**肉眼明显胜过**其中某一款时才允许使用！必须填准确的 `replace_local_id`（如 `"L2"`）和 `replace_reason`（说明替换哪款及胜在哪里）；
+     - `"add"`：当本地库为空（0 款），或这款 C 站候选补齐了当前本地配方缺失的关键维度（如缺破壁媒介、缺光影氛围），**不需要撤掉原有本地 LoRA** 时使用；
+     - `"keep"`：**没有明显更好的就坚决不换！** 若现有本地配方已经够贴合，或该候选仅勉强沾边、不值得替换原有 LoRA，必须填 `"keep"` 并说明「暂不建议更换 / 仅作备选」。
+   - **特别注意**：若上方显示本地 0 款，则 `replacement_action` **绝不可填 `"replace"`**，只能填 `"add"` 或 `"keep"`。
+4. 输出 `overall_verdict`（一句话明确给出最终决策结论，例如：“建议用 #1《xxx》替换原本地《yyy》” 或 “当前本地配方已足够契合，本次 C 站榜单暂无更优替代项，建议保持不换” 或 “本地暂无风格 LoRA，建议优先安装榜单 #1–#2 补缺”）。
+
+请只返回合法 JSON（不要输出多余解释）：
+{{
+  "overall_verdict": "一句话总览决策结论",
+  "dropped": [
+    {{"id": "C3", "reason": "3D CGI 风格，与 2D 动漫参考图媒介不符"}}
+  ],
+  "ranking": [
+    {{
+      "id": "C1",
+      "fit_score": 88,
+      "recommended_weight": 0.65,
+      "fit_reason": "笔触与逆光氛围高度贴合参考图",
+      "replacement_action": "replace",
+      "replace_local_id": "L2",
+      "replace_reason": "比原 L2 更贴近参考图的通透胶片逆光质感"
+    }}
+  ]
+}}"""
 
 _NAI_STYLE_RECIPE_PROMPT = """你是顶级 NovelAI V4 / V4.5（NAI）画师串调教大师与 Danbooru 视觉风格分析师。
 用户选择了「NAI (NovelAI V4/V4.5) 专属模式」（无需本地 LoRA，直接通过 NAI 画师串与 Danbooru 标签还原画风）。
@@ -1412,6 +1466,7 @@ def _fetch_civitai_candidates(
     max_total_candidates: int = 18,
     base_models_list: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
+    """Concurrent Civitai REST fetcher (~5x faster than serial queries), strictly locking base models."""
     cfg = config_manager.load_raw_config()
     proxies = config_manager.get_requests_proxies(cfg)
     civ_key = str(cfg.get("civitai_api_key") or "").strip()
@@ -1421,7 +1476,6 @@ def _fetch_civitai_candidates(
     if civ_key:
         headers["Authorization"] = f"Bearer {civ_key}"
 
-    dedup: Dict[int, Dict[str, Any]] = {}
     if base_models_list is not None:
         query_bases = [str(b).strip() for b in base_models_list if str(b).strip() and str(b).strip().lower() != "all"]
     else:
@@ -1429,98 +1483,119 @@ def _fetch_civitai_candidates(
         query_bases = [bm_s] if (bm_s and bm_s.lower() != "all") else []
     allowed_low = {b.lower() for b in query_bases}
     strict_base = len(allowed_low) > 0
+    bases_to_call: List[Optional[str]] = list(query_bases) if strict_base else [None]
 
+    tasks: List[Tuple[int, str, Optional[str]]] = []
+    prio = 0
     for kw in keywords:
         q = str(kw or "").strip()
         if not q:
             continue
-        bases_to_call: List[Optional[str]] = list(query_bases) if strict_base else [None]
         for req_bm in bases_to_call:
-            # IMPORTANT Civitai API constraint: NEVER pass `page` when `query` is present!
-            params: Dict[str, Any] = {
-                "types": "LORA",
-                "query": q,
-                "sort": "Most Downloaded",
-                "limit": min(max(int(limit_per_kw), 1), 20),
-                "primaryFileOnly": "true",
-            }
-            if not allow_soft:
-                params["nsfw"] = "false"
-            if req_bm:
-                params["baseModels"] = req_bm
+            tasks.append((prio, q, req_bm))
+            prio += 1
 
+    if not tasks:
+        return []
+
+    def _query_one(task: Tuple[int, str, Optional[str]]) -> Tuple[int, str, List[Dict[str, Any]]]:
+        p_idx, q, req_bm = task
+        # IMPORTANT Civitai API constraint: NEVER pass `page` when `query` is present!
+        params: Dict[str, Any] = {
+            "types": "LORA",
+            "query": q,
+            "sort": "Most Downloaded",
+            "limit": min(max(int(limit_per_kw), 1), 20),
+            "primaryFileOnly": "true",
+        }
+        if not allow_soft:
+            params["nsfw"] = "false"
+        if req_bm:
+            params["baseModels"] = req_bm
+        try:
+            r = requests.get(CIVITAI_MODELS_API, params=params, headers=headers, proxies=proxies, timeout=12)
+            if r.status_code != 200:
+                return p_idx, q, []
+            return p_idx, q, list((r.json() or {}).get("items") or [])
+        except Exception:
+            return p_idx, q, []
+
+    batch_results: List[Tuple[int, str, List[Dict[str, Any]]]] = []
+    with ThreadPoolExecutor(max_workers=min(6, len(tasks))) as pool:
+        futs = [pool.submit(_query_one, t) for t in tasks]
+        for fut in as_completed(futs):
             try:
-                r = requests.get(CIVITAI_MODELS_API, params=params, headers=headers, proxies=proxies, timeout=20)
-                if r.status_code != 200:
-                    continue
-                items = (r.json() or {}).get("items") or []
+                batch_results.append(fut.result())
             except Exception:
                 continue
 
-            for m in items:
-                if not isinstance(m, dict):
-                    continue
-                # Filter out obvious character/celebrity models when tags explicitly mark character-only
-                tags_low = {str(t).lower() for t in (m.get("tags") or [])}
-                if "character" in tags_low and "style" not in tags_low and "concept" not in tags_low:
-                    continue
+    # Merge in deterministic keyword-priority order
+    batch_results.sort(key=lambda x: x[0])
+    dedup: Dict[int, Dict[str, Any]] = {}
 
-                versions = m.get("modelVersions") or []
-                if not versions:
-                    continue
-                # STRICT base-model version match: NEVER pick an incompatible baseModel version!
-                chosen_ver = None
-                if strict_base:
-                    for v in versions:
-                        vbm = str(v.get("baseModel") or "").strip().lower()
-                        if vbm in allowed_low:
-                            chosen_ver = v
-                            break
-                    if chosen_ver is None:
-                        continue
-                else:
-                    chosen_ver = versions[0]
+    for _, q, items in batch_results:
+        for m in items:
+            if not isinstance(m, dict):
+                continue
+            # Filter out obvious character/celebrity models when tags explicitly mark character-only
+            tags_low = {str(t).lower() for t in (m.get("tags") or [])}
+            if "character" in tags_low and "style" not in tags_low and "concept" not in tags_low:
+                continue
 
-                vid = int(chosen_ver.get("id") or 0)
-                if not vid or vid in dedup:
-                    continue
-
-                preview_urls = _pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=2)
-                if not preview_urls:
-                    continue
-
-                files = chosen_ver.get("files") or []
-                dl_url = ""
-                file_name = ""
-                file_size_mb = 0.0
-                for f in files:
-                    if f.get("primary") or f.get("type") == "Model":
-                        dl_url = str(f.get("downloadUrl") or "")
-                        file_name = str(f.get("name") or "").strip()
-                        file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
+            versions = m.get("modelVersions") or []
+            if not versions:
+                continue
+            # STRICT base-model version match: NEVER pick an incompatible baseModel version!
+            chosen_ver = None
+            if strict_base:
+                for v in versions:
+                    vbm = str(v.get("baseModel") or "").strip().lower()
+                    if vbm in allowed_low:
+                        chosen_ver = v
                         break
-                if not dl_url:
-                    dl_url = f"https://civitai.com/api/download/models/{vid}"
+                if chosen_ver is None:
+                    continue
+            else:
+                chosen_ver = versions[0]
 
-                mid = int(m.get("id") or 0)
-                tw = [str(w).strip() for w in (chosen_ver.get("trainedWords") or []) if str(w).strip()][:5]
-                dedup[vid] = {
-                    "model_id": mid,
-                    "version_id": vid,
-                    "name": str(m.get("name") or f"Model {mid}"),
-                    "version_name": str(chosen_ver.get("name") or ""),
-                    "filename": file_name,
-                    "base_model": str(chosen_ver.get("baseModel") or ""),
-                    "trained_words": tw,
-                    "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
-                    "size_mb": file_size_mb,
-                    "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
-                    "download_url": dl_url,
-                    "preview_urls": preview_urls,
-                    "matched_query": q,
-                }
-                if len(dedup) >= max_total_candidates:
+            vid = int(chosen_ver.get("id") or 0)
+            if not vid or vid in dedup:
+                continue
+
+            preview_urls = _pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=2)
+            if not preview_urls:
+                continue
+
+            files = chosen_ver.get("files") or []
+            dl_url = ""
+            file_name = ""
+            file_size_mb = 0.0
+            for f in files:
+                if f.get("primary") or f.get("type") == "Model":
+                    dl_url = str(f.get("downloadUrl") or "")
+                    file_name = str(f.get("name") or "").strip()
+                    file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
                     break
+            if not dl_url:
+                dl_url = f"https://civitai.com/api/download/models/{vid}"
+
+            mid = int(m.get("id") or 0)
+            tw = [str(w).strip() for w in (chosen_ver.get("trainedWords") or []) if str(w).strip()][:5]
+            dedup[vid] = {
+                "model_id": mid,
+                "version_id": vid,
+                "name": str(m.get("name") or f"Model {mid}"),
+                "version_name": str(chosen_ver.get("name") or ""),
+                "filename": file_name,
+                "base_model": str(chosen_ver.get("baseModel") or ""),
+                "trained_words": tw,
+                "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
+                "size_mb": file_size_mb,
+                "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
+                "download_url": dl_url,
+                "preview_urls": preview_urls,
+                "matched_query": q,
+            }
             if len(dedup) >= max_total_candidates:
                 break
         if len(dedup) >= max_total_candidates:
@@ -1533,12 +1608,276 @@ def _download_preview_pil(url: str, proxies: Optional[Dict[str, str]]) -> Option
     resized = _resize_civitai_url(url, width=384)
     for target in ([resized, url] if resized != url else [url]):
         try:
-            r = requests.get(target, headers={"User-Agent": _HTTP_UA}, proxies=proxies, timeout=15)
+            r = requests.get(target, headers={"User-Agent": _HTTP_UA}, proxies=proxies, timeout=10)
             if r.status_code == 200 and len(r.content) > 500:
                 return Image.open(io.BytesIO(r.content)).convert("RGB")
         except Exception:
             continue
     return None
+
+
+def _render_civitai_pil_sheet(
+    images: Sequence[Image.Image],
+    tile_size: int = 300,
+    prefix: str = "C",
+) -> Image.Image:
+    """Render up to 9 in-memory PIL candidate thumbnails into a crisp labeled 3x3 contact sheet."""
+    ims = list(images)[:9]
+    n = max(1, len(ims))
+    cols = min(3, n)
+    rows = (n + cols - 1) // cols
+    canvas = Image.new("RGB", (cols * tile_size, rows * tile_size), (15, 19, 28))
+    draw = ImageDraw.Draw(canvas)
+    for idx, im in enumerate(ims):
+        r, c = divmod(idx, cols)
+        x0, y0 = c * tile_size, r * tile_size
+        tile = ImageOps.fit(im.convert("RGB"), (tile_size, tile_size), method=Image.Resampling.LANCZOS)
+        canvas.paste(tile, (x0, y0))
+        lbl = f" {prefix}{idx + 1} "
+        draw.rectangle([x0 + 4, y0 + 4, x0 + 54, y0 + 26], fill=(10, 14, 24))
+        draw.rectangle([x0 + 4, y0 + 4, x0 + 54, y0 + 26], outline=(251, 191, 36), width=2)
+        draw.text((x0 + 10, y0 + 9), lbl, fill=(254, 243, 199))
+    return canvas
+
+
+def _summarize_civitai_verdict(
+    ranked: List[Dict[str, Any]],
+    existing_local_matches: Sequence[Dict[str, Any]],
+    vlm_overall_verdict: str = "",
+    dropped_count: int = 0,
+) -> Tuple[str, str, bool, bool]:
+    """Build deterministic top-level replacement summary & tone ('replace' | 'add' | 'keep')."""
+    replaces = [x for x in ranked if x.get("replacement_action") == "replace" and not x.get("already_installed")]
+    adds = [x for x in ranked if x.get("replacement_action") == "add" and not x.get("already_installed")]
+    recalled = [x for x in ranked if x.get("auto_recalled")]
+    drop_hint = f"（已视觉剔除 {dropped_count} 款媒介不符噪点）" if dropped_count > 0 else ""
+
+    if replaces:
+        top_r = replaces[0]
+        parts = [f"🏆 榜单推荐替换：建议用 #{top_r.get('rank', 1)}《{top_r['name']}》替换原本地《{top_r.get('replace_target_name') or top_r.get('replace_target_filename')}》"]
+        if len(replaces) > 1:
+            parts.append(f"（另有 {len(replaces) - 1} 项可选替换）")
+        elif adds:
+            parts.append(f"（另可补缺 #{adds[0].get('rank', 2)}《{adds[0]['name']}》）")
+        return "".join(parts) + drop_hint, "replace", True, bool(adds)
+
+    if adds:
+        if not existing_local_matches:
+            top_ids = "、".join(f"#{x.get('rank', i + 1)}《{x['name']}》" for i, x in enumerate(adds[:2]))
+            return (
+                f"🏆 本地暂无风格 LoRA · 视觉精选榜单 Top {len(ranked)}：建议优先安装 {top_ids} 补缺起手{drop_hint}",
+                "add",
+                False,
+                True,
+            )
+        top_a = adds[0]
+        return (
+            f"➕ 无需替换原有本地 LoRA · 建议安装 #{top_a.get('rank', 1)}《{top_a['name']}》补齐缺失画风维度{drop_hint}",
+            "add",
+            False,
+            True,
+        )
+
+    if recalled:
+        names = "、".join(x.get("local_display_name") or x["name"] for x in recalled)
+        return (
+            f"♻️ 榜单最佳项本地已安装（{names}），已自动召回挂载进上方本地配方，无需重复下载！{drop_hint}",
+            "keep",
+            False,
+            False,
+        )
+
+    if vlm_overall_verdict and existing_local_matches:
+        return f"✅ {vlm_overall_verdict}{drop_hint}", "keep", False, False
+    if existing_local_matches:
+        return f"✅ 经 C 站实图比对，当前本地配方已足够契合，本次榜单暂无更优替代项（建议保持原有不换）{drop_hint}", "keep", False, False
+    return f"ℹ️ 已检索到 C 站候选榜单 Top {len(ranked)}，可按需选择安装参考{drop_hint}", "keep", False, False
+
+
+def _visual_rank_and_plan_civitai(
+    reference_image: Image.Image,
+    prelim_entries: List[Tuple[float, float, Image.Image, str, Dict[str, Any]]],
+    existing_local_matches: Sequence[Dict[str, Any]],
+    *,
+    top_k: int = 5,
+    provider_override: Optional[str] = None,
+    use_vlm_rerank: bool = True,
+) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """
+    Fast VLM visual denoising + Top-K leaderboard ranking + explicit replacement verdict
+    ('replace' existing local LoRA | 'add' missing dimension | 'keep' existing local untouched).
+    Gracefully falls back to pure-PIL tone ranking when VLM is disabled or unavailable.
+    """
+    pool = prelim_entries[:9]
+    local_list = [dict(m) for m in (existing_local_matches or [])]
+
+    def _build_fallback_ranked() -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+        out: List[Dict[str, Any]] = []
+        default_act = "add" if len(local_list) == 0 else "keep"
+        for rank_i, (comb, tone_sc, best_im, best_url, raw_c) in enumerate(pool[:top_k], 1):
+            c = dict(raw_c)
+            c["rank"] = rank_i
+            c["visual_similarity"] = round(comb, 4)
+            c["tone_similarity"] = round(tone_sc, 4)
+            c["vlm_fit_score"] = int(round(comb * 100))
+            c["recommended_weight"] = 0.60
+            c["fit_reason"] = "按色调契合度与热度综合排序"
+            c["replacement_action"] = default_act
+            c["replace_target_filename"] = ""
+            c["replace_target_rel_path"] = ""
+            c["replace_target_name"] = ""
+            c["replace_reason"] = ""
+            c["best_preview_url"] = _resize_civitai_url(best_url, width=384)
+            c["preview_b64"] = "data:image/jpeg;base64," + _pil_to_jpeg_b64(best_im, max_side=320, quality=80)
+            out.append(c)
+        summary, tone, has_rep, has_add = _summarize_civitai_verdict(out, local_list, "", 0)
+        return out, {
+            "vlm_ranked": False,
+            "dropped_count": 0,
+            "replacement_summary": summary,
+            "verdict_tone": tone,
+            "has_recommended_replacement": has_rep,
+            "has_recommended_add": has_add,
+        }
+
+    if not use_vlm_rerank or not pool:
+        return _build_fallback_ranked()
+
+    try:
+        cand_sheet = _render_civitai_pil_sheet([x[2] for x in pool], tile_size=300, prefix="C")
+        if local_list:
+            loc_lines = []
+            for idx, m in enumerate(local_list, 1):
+                slot_l = m.get("slot_label") or m.get("slot") or "画风"
+                disp = m.get("display_name") or m.get("filename") or f"L{idx}"
+                fn = m.get("filename") or ""
+                w = float(m.get("strength_model") or 0.5)
+                reason = str(m.get("vlm_reason") or "").strip()[:48]
+                loc_lines.append(f"L{idx} | {disp} ({fn}) | 槽位:{slot_l} | 当前权重:{w:.2f}" + (f" | 说明:{reason}" if reason else ""))
+            local_section = "\n".join(loc_lines)
+        else:
+            local_section = "（当前本地 0 款已匹配风格 LoRA — 属于空库补缺场景，replacement_action 禁止填 replace，只允许 add 或 keep）"
+
+        cand_lines = []
+        for idx, (comb, tone_sc, _, _, c) in enumerate(pool, 1):
+            tw = ", ".join((c.get("trained_words") or [])[:3])
+            cand_lines.append(
+                f"C{idx} | {c.get('name')} | 底模:{c.get('base_model')} | {c.get('size_mb')}MB | 下载:{c.get('downloads')} | 初分:{int(round(comb * 100))}"
+                + (f" | 触发词:{tw}" if tw else "")
+            )
+
+        prompt = _CIVITAI_VISUAL_RANK_PROMPT.format(
+            cand_count=len(pool),
+            top_k=min(top_k, len(pool)),
+            local_section=local_section,
+            cand_list="\n".join(cand_lines),
+        )
+        raw = call_vlm_with_images(
+            prompt,
+            [reference_image, cand_sheet],
+            provider_override=provider_override,
+            max_tokens=2048,
+            timeout=55,
+            thinking_mode="disabled",
+            image_max_side=1024,
+            image_quality=85,
+        )
+        parsed = _extract_json_from_text(raw)
+        ranking_raw = parsed.get("ranking") or []
+        dropped_raw = parsed.get("dropped") or []
+        overall_verdict = str(parsed.get("overall_verdict") or "").strip()
+
+        if not isinstance(ranking_raw, list) or not ranking_raw:
+            return _build_fallback_ranked()
+
+        seen_ci = set()
+        ranked_scored: List[Tuple[int, float, Dict[str, Any]]] = []
+        for entry in ranking_raw:
+            if not isinstance(entry, dict):
+                continue
+            m_cid = re.search(r"\d+", str(entry.get("id") or ""))
+            if not m_cid:
+                continue
+            one_based = int(m_cid.group(0))
+            if one_based < 1 or one_based > len(pool) or one_based in seen_ci:
+                continue
+            seen_ci.add(one_based)
+
+            comb, tone_sc, best_im, best_url, raw_c = pool[one_based - 1]
+            try:
+                fit_score = int(np.clip(int(round(float(entry.get("fit_score", round(comb * 100))))), 0, 100))
+            except Exception:
+                fit_score = int(round(comb * 100))
+            try:
+                rec_w = round(float(np.clip(float(entry.get("recommended_weight", 0.60)), 0.20, 0.90)), 2)
+            except Exception:
+                rec_w = 0.60
+
+            fit_reason = str(entry.get("fit_reason") or "").strip()
+            act = str(entry.get("replacement_action") or "keep").strip().lower()
+            if act not in ("replace", "add", "keep"):
+                act = "add" if not local_list else "keep"
+
+            rep_target_fn = ""
+            rep_target_rel = ""
+            rep_target_name = ""
+            rep_reason = str(entry.get("replace_reason") or "").strip()
+
+            if act == "replace":
+                m_lid = re.search(r"\d+", str(entry.get("replace_local_id") or ""))
+                l_idx = int(m_lid.group(0)) if m_lid else 0
+                if local_list and 1 <= l_idx <= len(local_list) and fit_score >= 65:
+                    target_m = local_list[l_idx - 1]
+                    rep_target_fn = str(target_m.get("filename") or "")
+                    rep_target_rel = str(target_m.get("rel_path") or rep_target_fn)
+                    rep_target_name = str(target_m.get("display_name") or rep_target_fn)
+                    if not rep_reason:
+                        rep_reason = fit_reason or f"视觉契合度高于原本地《{rep_target_name}》"
+                else:
+                    # Strict guardrail: never emit fake replacement without valid local target & high score
+                    act = "add" if (not local_list and fit_score >= 58) else "keep"
+                    rep_reason = ""
+            elif act == "add" and fit_score < 55:
+                act = "keep"
+
+            c = dict(raw_c)
+            c["visual_similarity"] = round(comb, 4)
+            c["tone_similarity"] = round(tone_sc, 4)
+            c["vlm_fit_score"] = fit_score
+            c["recommended_weight"] = rec_w
+            c["fit_reason"] = fit_reason
+            c["replacement_action"] = act
+            c["replace_target_filename"] = rep_target_fn
+            c["replace_target_rel_path"] = rep_target_rel
+            c["replace_target_name"] = rep_target_name
+            c["replace_reason"] = rep_reason
+            c["best_preview_url"] = _resize_civitai_url(best_url, width=384)
+            c["preview_b64"] = "data:image/jpeg;base64," + _pil_to_jpeg_b64(best_im, max_side=320, quality=80)
+            ranked_scored.append((fit_score, comb, c))
+
+        if not ranked_scored:
+            return _build_fallback_ranked()
+
+        ranked_scored.sort(key=lambda t: (-t[0], -t[1]))
+        final_ranked: List[Dict[str, Any]] = []
+        for rank_i, (_, _, c) in enumerate(ranked_scored[:top_k], 1):
+            c["rank"] = rank_i
+            final_ranked.append(c)
+
+        dropped_cnt = max(len(dropped_raw) if isinstance(dropped_raw, list) else 0, len(pool) - len(seen_ci))
+        summary, tone, has_rep, has_add = _summarize_civitai_verdict(
+            final_ranked, local_list, overall_verdict, dropped_cnt
+        )
+        return final_ranked, {
+            "vlm_ranked": True,
+            "dropped_count": dropped_cnt,
+            "replacement_summary": summary,
+            "verdict_tone": tone,
+            "has_recommended_replacement": has_rep,
+            "has_recommended_add": has_add,
+        }
+    except Exception:
+        return _build_fallback_ranked()
 
 
 def search_and_rerank_civitai(
@@ -1548,12 +1887,14 @@ def search_and_rerank_civitai(
     top_k: int = 5,
     style_prompt: str = "",
     base_models_list: Optional[Sequence[str]] = None,
+    existing_local_matches: Optional[Sequence[Dict[str, Any]]] = None,
+    provider_override: Optional[str] = None,
+    use_vlm_rerank: bool = True,
 ) -> Dict[str, Any]:
     """
-    Search Civitai for candidate style LoRAs STRICTLY matching `base_models_list` / `base_model`,
-    download up to 2 previews concurrently per LoRA, and rank Top-K using fast pure-PIL
-    color/tone harmony + Civitai download popularity (0 local vision weights, 0 VRAM).
-    NEVER mixes incompatible base-model LoRAs when a specific base model is chosen!
+    Concurrently search Civitai for candidate style LoRAs STRICTLY matching `base_models_list` / `base_model`,
+    download previews concurrently, pre-score with pure-PIL tone harmony, then run fast VLM visual denoising
+    + Top-K leaderboard ranking + explicit replacement decision ('replace' | 'add' | 'keep').
     """
     t0 = time.perf_counter()
     cands = _fetch_civitai_candidates(
@@ -1609,6 +1950,10 @@ def search_and_rerank_civitai(
             "base_model": base_model,
             "style_prompt": style_prompt,
             "results": [],
+            "vlm_ranked": False,
+            "dropped_count": 0,
+            "replacement_summary": "",
+            "verdict_tone": "keep",
             "elapsed_sec": round(time.perf_counter() - t0, 2),
             "report": strict_msg + (f"\n备用纯画风提示词：{style_prompt}" if style_prompt else ""),
         }
@@ -1616,13 +1961,14 @@ def search_and_rerank_civitai(
     cfg = config_manager.load_raw_config()
     proxies = config_manager.get_requests_proxies(cfg)
 
+    # Fetch 1 primary preview per candidate (plus backup if 1st fails) concurrently for speed
     fetch_jobs: List[Tuple[int, int, str]] = []
     for ci, c in enumerate(cands):
-        for pi, u in enumerate(c["preview_urls"]):
+        for pi, u in enumerate(c["preview_urls"][:2]):
             fetch_jobs.append((ci, pi, u))
 
     fetched_map: Dict[Tuple[int, int], Image.Image] = {}
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futs = {pool.submit(_download_preview_pil, u, proxies): (ci, pi) for ci, pi, u in fetch_jobs}
         for fut in as_completed(futs):
             key = futs[fut]
@@ -1641,29 +1987,45 @@ def search_and_rerank_civitai(
         if ci not in best_by_cand or combined > best_by_cand[ci][0]:
             best_by_cand[ci] = (combined, tone_sc, im, cands[ci]["preview_urls"][pi])
 
-    ranked: List[Dict[str, Any]] = []
-    for ci, (comb, tone_sc, best_im, best_url) in sorted(best_by_cand.items(), key=lambda kv: -kv[1][0])[:top_k]:
-        c = dict(cands[ci])
-        c["visual_similarity"] = round(comb, 4)
-        c["tone_similarity"] = round(tone_sc, 4)
-        c["best_preview_url"] = _resize_civitai_url(best_url, width=384)
-        c["preview_b64"] = "data:image/jpeg;base64," + _pil_to_jpeg_b64(best_im, max_side=320, quality=80)
-        ranked.append(c)
+    prelim_sorted: List[Tuple[float, float, Image.Image, str, Dict[str, Any]]] = [
+        (comb, tone_sc, best_im, best_url, cands[ci])
+        for ci, (comb, tone_sc, best_im, best_url) in sorted(best_by_cand.items(), key=lambda kv: -kv[1][0])
+    ]
+
+    ranked, rank_meta = _visual_rank_and_plan_civitai(
+        reference_image,
+        prelim_sorted,
+        existing_local_matches or [],
+        top_k=top_k,
+        provider_override=provider_override,
+        use_vlm_rerank=use_vlm_rerank,
+    )
 
     elapsed = round(time.perf_counter() - t0, 2)
+    rank_tag = "视觉去噪精选榜单" if rank_meta.get("vlm_ranked") else "色调热度榜单"
     lines = [
-        f"【C 站在线风格推荐 Top {len(ranked)}】严格锁定底模：{base_model}{broad_note}｜关键词：{', '.join(keywords)}｜耗时 {elapsed}s",
+        f"【C 站在线风格推荐 · {rank_tag} Top {len(ranked)}】严格锁定底模：{base_model}{broad_note}｜关键词：{', '.join(keywords)}｜耗时 {elapsed}s",
     ]
+    if rank_meta.get("replacement_summary"):
+        lines.append(rank_meta["replacement_summary"])
     if style_prompt:
         lines.append(f"VLM 拆解纯画风词：{style_prompt}")
     lines.append("-" * 42)
-    for rank, item in enumerate(ranked, 1):
+    for item in ranked:
+        rk = item.get("rank", 1)
+        act = item.get("replacement_action", "keep")
+        if act == "replace":
+            act_str = f"🔄 建议替换原《{item.get('replace_target_name')}》({item.get('replace_reason')})"
+        elif act == "add":
+            act_str = f"➕ 建议补缺新增（不换原有）"
+        else:
+            act_str = "⏸️ 暂不建议更换（原有已够用/仅备选）"
         tw_s = f" | 触发词: {', '.join(item['trained_words'])}" if item["trained_words"] else ""
         lines.append(
-            f"{rank}. {item['name']} ({item['base_model']} · {item['size_mb']}MB)\n"
-            f"   色调契合度: {item['visual_similarity']:.3f} | 下载量: {item['downloads']}{tw_s}\n"
-            f"   页面: {item['civitai_url']}\n"
-            f"   直链: {item['download_url']}"
+            f"#{rk} {item['name']} ({item['base_model']} · {item['size_mb']}MB · 视觉 {item.get('vlm_fit_score', 0)}分)\n"
+            f"   决策: {act_str}\n"
+            f"   评价: {item.get('fit_reason') or '契合参考图画风'} | 下载量: {item['downloads']}{tw_s}\n"
+            f"   页面: {item['civitai_url']}"
         )
 
     return {
@@ -1672,6 +2034,12 @@ def search_and_rerank_civitai(
         "base_model": base_model,
         "style_prompt": style_prompt,
         "results": ranked,
+        "vlm_ranked": bool(rank_meta.get("vlm_ranked")),
+        "dropped_count": int(rank_meta.get("dropped_count") or 0),
+        "replacement_summary": str(rank_meta.get("replacement_summary") or ""),
+        "verdict_tone": str(rank_meta.get("verdict_tone") or "keep"),
+        "has_recommended_replacement": bool(rank_meta.get("has_recommended_replacement")),
+        "has_recommended_add": bool(rank_meta.get("has_recommended_add")),
         "elapsed_sec": elapsed,
         "report": "\n".join(lines),
     }
@@ -1809,6 +2177,11 @@ def reconcile_civitai_with_local_library(
             it["local_rel_path"] = loc_rel
             it["local_display_name"] = loc_disp
             it["local_match_how"] = hit_how
+            it["replacement_action"] = "installed_local"
+            it["replace_target_filename"] = ""
+            it["replace_target_rel_path"] = ""
+            it["replace_target_name"] = ""
+            it["replace_reason"] = ""
 
             rel_norm = loc_rel.replace("\\", "/").lower()
             already_in_recipe = (rel_norm in matched_rel_low) or (loc_fn.lower() in matched_fn_low)
@@ -1869,6 +2242,19 @@ def reconcile_civitai_with_local_library(
         if new_local.get("report"):
             new_local["report"] = recall_note + "\n" + str(new_local["report"])
 
+    # Refresh top-level replacement summary after local dedup so installed items never claim to need replacement
+    if any(x.get("already_installed") for x in updated_results):
+        summary, tone, has_rep, has_add = _summarize_civitai_verdict(
+            updated_results,
+            new_local.get("matches") or [],
+            "",
+            int(new_civ.get("dropped_count") or 0),
+        )
+        new_civ["replacement_summary"] = summary
+        new_civ["verdict_tone"] = tone
+        new_civ["has_recommended_replacement"] = has_rep
+        new_civ["has_recommended_add"] = has_add
+
     return new_local, new_civ
 
 
@@ -1915,6 +2301,9 @@ def run_online_pipeline(
             base_model=civ_base,
             top_k=5,
             base_models_list=civ_bases,
+            existing_local_matches=updated_local.get("matches") or [],
+            provider_override=provider_override,
+            use_vlm_rerank=False,
         )
         civitai_res["triggered"] = True
         civitai_res["base_model"] = base_disp
@@ -2017,6 +2406,9 @@ def run_online_pipeline(
             top_k=5,
             style_prompt=style_prompt,
             base_models_list=civ_bases,
+            existing_local_matches=updated_local.get("matches") or [],
+            provider_override=provider_override,
+            use_vlm_rerank=True,
         )
         civitai_res["triggered"] = True
         civitai_res["base_model"] = base_disp

@@ -937,8 +937,14 @@ def _parse_csv_list(raw: str) -> List[str]:
     return [x.strip() for x in re.split(r"[,;\n]+", raw or "") if x.strip()]
 
 
+_VISUAL_STYLE_KEEP_HINTS = ("fisheye", "鱼眼", "wide_angle", "wide-angle", "广角")
+
+
 def _should_exclude(rel_posix: str, exclude_tokens: Sequence[str], linked_category: str = "") -> bool:
     low = rel_posix.lower()
+    # Keep visual camera/lens style LoRAs (e.g. Krea 2 Fisheye Perspective Slider) even if placed under tools/sliders
+    if any(vh in low for vh in _VISUAL_STYLE_KEEP_HINTS):
+        return False
     parts = [p for p in low.split("/") if p]
     cat_low = (linked_category or "").lower()
     for tok in exclude_tokens:
@@ -950,6 +956,144 @@ def _should_exclude(rel_posix: str, exclude_tokens: Sequence[str], linked_catego
         if cat_low and t in cat_low:
             return True
     return False
+
+
+def has_disk_lora_changes(
+    profile_name: str,
+    lora_subfolder: str = "",
+    exclude_subfolders: str = "",
+    base_model: str = "krea2",
+    custom_base_model: str = "",
+) -> bool:
+    """Fast (~2ms) check whether any .safetensors files were added/removed on disk since last scan."""
+    jp = get_profile_cache_path(profile_name)
+    if not jp.is_file():
+        return True
+    try:
+        meta = json.loads(jp.read_text(encoding="utf-8"))
+    except Exception:
+        return True
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    if int(meta.get("schema_version") or 0) < 4 or str(meta.get("base_model") or "") != base_spec["id"]:
+        return True
+    if base_spec["mode"] == "nai_prompt":
+        return False
+
+    cfg = config_manager.load_raw_config()
+    eff_sub = (lora_subfolder or str(cfg.get("default_lora_subfolder") or "")).strip().strip("/\\")
+    exc_tokens = _parse_csv_list(exclude_subfolders or str(cfg.get("default_exclude_subfolders") or ""))
+    lora_roots = get_loras_root_dirs()
+    if eff_sub and not any((r / eff_sub).is_dir() for r in lora_roots):
+        eff_sub = ""
+
+    cached_count = int(meta.get("disk_candidate_count") or -1)
+    cached_sig = str(meta.get("disk_candidate_sig") or "")
+    disk_entries: List[str] = []
+    for root in lora_roots:
+        scan_dir = (root / eff_sub) if eff_sub else root
+        if not scan_dir.is_dir():
+            continue
+        for p in sorted(scan_dir.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in LORA_EXTS:
+                continue
+            rel_posix = p.relative_to(root).as_posix()
+            if _should_exclude(rel_posix, exc_tokens):
+                continue
+            try:
+                st = p.stat()
+                disk_entries.append(f"{rel_posix.lower()}|{st.st_size}")
+            except Exception:
+                disk_entries.append(rel_posix.lower())
+
+    cur_sig = hashlib.sha1("\n".join(disk_entries).encode("utf-8", errors="ignore")).hexdigest()[:16]
+    if cached_count < 0 or not cached_sig:
+        return True
+    return (len(disk_entries) != cached_count) or (cur_sig != cached_sig)
+
+
+def collect_all_installed_loras_for_dedup(
+    catalog_items: Optional[Sequence[Dict[str, Any]]] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Collect EVERY installed LoRA across ALL ComfyUI `models/loras/` directories (plus active catalog_items
+    and Krea2 catalog metadata) so Civitai recommendations NEVER claim an already-installed LoRA is missing!
+    """
+    by_rel_low: Dict[str, Dict[str, Any]] = {}
+
+    for it in catalog_items or []:
+        rel = str(it.get("rel_path") or it.get("rel_posix") or "").strip()
+        if not rel:
+            continue
+        k = rel.replace("\\", "/").lower()
+        by_rel_low[k] = dict(it)
+
+    krea2_map, _ = _load_catalog_linkage_map()
+    for root in get_loras_root_dirs():
+        for p in sorted(root.rglob("*")):
+            if not p.is_file() or p.suffix.lower() not in LORA_EXTS:
+                continue
+            rel_os = os.path.relpath(str(p), str(root))
+            rel_posix = p.relative_to(root).as_posix()
+            k = rel_posix.lower()
+            if k in by_rel_low:
+                continue
+            civitai_url = ""
+            triggers: List[str] = []
+            display_name = p.stem
+            for sc in (Path(f"{p}.rgthree-info.json"), p.parent / f"{p.stem}.civitai.info", p.parent / f"{p.stem}.info"):
+                if not sc.is_file():
+                    continue
+                try:
+                    sd = json.loads(sc.read_text(encoding="utf-8", errors="replace"))
+                    if isinstance(sd, dict):
+                        mid = sd.get("modelId") or ((sd.get("raw") or {}).get("civitai") or {}).get("modelId")
+                        vid = sd.get("id") or ((sd.get("raw") or {}).get("civitai") or {}).get("id")
+                        if mid:
+                            civitai_url = f"https://civitai.com/models/{mid}" + (f"?modelVersionId={vid}" if vid else "")
+                        tw = sd.get("trainedWords") or ((sd.get("raw") or {}).get("civitai") or {}).get("trainedWords") or []
+                        if isinstance(tw, list):
+                            triggers = [str(x).strip() for x in tw if str(x).strip()][:5]
+                        nm = sd.get("name") or ((sd.get("model") or {}).get("name"))
+                        if nm:
+                            display_name = str(nm).strip()
+                        break
+                except Exception:
+                    continue
+            khit = krea2_map.get(p.name.lower()) or krea2_map.get(p.stem.lower()) or krea2_map.get(_normalize_match_key(p.name))
+            if khit:
+                if not civitai_url and khit.get("civitai_url"):
+                    civitai_url = str(khit["civitai_url"])
+                if not triggers and khit.get("triggers"):
+                    triggers = list(khit["triggers"])[:5]
+                if display_name == p.stem and khit.get("display_name"):
+                    display_name = str(khit["display_name"])
+            preview_paths = []
+            for ext in IMAGE_EXTS:
+                for cand_prev in (p.parent / f"{p.stem}.preview{ext}", p.parent / f"{p.stem}{ext}"):
+                    if cand_prev.is_file():
+                        preview_paths.append(str(cand_prev))
+                        break
+                if preview_paths:
+                    break
+            if not preview_paths and khit and khit.get("preview_path") and Path(khit["preview_path"]).is_file():
+                preview_paths = [str(khit["preview_path"])]
+            by_rel_low[k] = {
+                "index": -1,
+                "rel_path": rel_os,
+                "rel_posix": rel_posix,
+                "filename": p.name,
+                "display_name": display_name,
+                "slot": "lighting_film" if any(vh in k for vh in _VISUAL_STYLE_KEEP_HINTS) else "general",
+                "slot_label": "镜头/光影" if any(vh in k for vh in _VISUAL_STYLE_KEEP_HINTS) else "通用风格",
+                "family": extract_family_key(p.name),
+                "triggers": triggers,
+                "civitai_url": civitai_url,
+                "preview_paths": preview_paths,
+                "preview_source": "local" if preview_paths else "none",
+                "is_character_path": any(ch in k for ch in ("01_角色/", "/character/", "/characters/", "/角色/")),
+            }
+
+    return list(by_rel_low.values())
 
 
 def get_profile_cache_path(profile_name: str) -> Path:
@@ -1073,6 +1217,7 @@ def build_or_update_index(
     filtered_other_base_count = 0
     seen_fps = set()
 
+    disk_sig_entries: List[str] = []
     for root, lora_path in scanned_files:
         rel_os = os.path.relpath(str(lora_path), str(root))
         rel_posix = lora_path.relative_to(root).as_posix()
@@ -1087,6 +1232,10 @@ def build_or_update_index(
         linked_cat = str(linked.get("category") or "") if linked else ""
         if _should_exclude(rel_posix, exclude_tokens, linked_category=linked_cat):
             continue
+        try:
+            disk_sig_entries.append(f"{rel_posix.lower()}|{lora_path.stat().st_size}")
+        except Exception:
+            disk_sig_entries.append(rel_posix.lower())
 
         st_meta = _read_safetensors_meta(lora_path)
         detected_base, raw_base_hint = detect_lora_base_model(
@@ -1230,6 +1379,8 @@ def build_or_update_index(
         "base_model_label": base_spec["display_name"],
         "lora_subfolder": effective_sub,
         "exclude_subfolders": exclude_subfolders,
+        "disk_candidate_count": len(disk_sig_entries),
+        "disk_candidate_sig": hashlib.sha1("\n".join(disk_sig_entries).encode("utf-8", errors="ignore")).hexdigest()[:16],
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "catalog_linkage": catalog_info,
         "items": new_items,

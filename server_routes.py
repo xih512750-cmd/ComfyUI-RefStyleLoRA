@@ -450,23 +450,23 @@ async def handle_match(request: web.Request) -> web.Response:
         tracker = civitai_fallback.TokenUsageTracker()
         tok = civitai_fallback.set_current_token_tracker(tracker)
         try:
-            # Fast incremental auto-scan on first use or base-model switch (pure JSON, <0.2s, 0 VRAM)
+            # Fast incremental auto-scan on first use, base-model switch, or disk LoRA changes (~2ms check, 0 VRAM)
             if base_spec.get("mode") != "nai_prompt":
-                json_p = style_engine.get_profile_cache_path(profile_name)
-                need_scan = not json_p.is_file()
-                if not need_scan:
-                    cached_meta = style_engine.load_index(profile_name)
-                    if (
-                        int(cached_meta.get("schema_version") or 0) < 4
-                        or str(cached_meta.get("base_model") or "") != base_spec["id"]
-                    ):
-                        need_scan = True
+                cfg = config_manager.load_raw_config()
+                def_sub = str(cfg.get("default_lora_subfolder") or "")
+                def_exc = str(cfg.get("default_exclude_subfolders") or "")
+                need_scan = style_engine.has_disk_lora_changes(
+                    profile_name=profile_name,
+                    lora_subfolder=def_sub,
+                    exclude_subfolders=def_exc,
+                    base_model=base_model,
+                    custom_base_model=custom_base_model,
+                )
                 if need_scan:
-                    cfg = config_manager.load_raw_config()
                     style_engine.build_or_update_index(
                         profile_name=profile_name,
-                        lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
-                        exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
+                        lora_subfolder=def_sub,
+                        exclude_subfolders=def_exc,
                         force_rebuild=False,
                         base_model=base_model,
                         custom_base_model=custom_base_model,

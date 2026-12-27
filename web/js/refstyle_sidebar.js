@@ -612,6 +612,7 @@ function isCharacterLora(loraName) {
 
 function isToolOrControlLora(loraName) {
   const low = String(loraName || "").toLowerCase();
+  if (low.includes("fisheye") || low.includes("鱼眼")) return false;
   return (
     low.includes("08_功能与工具") ||
     low.includes("krea2_control") ||
@@ -619,6 +620,72 @@ function isToolOrControlLora(loraName) {
     low.includes("refusal") ||
     low.includes("expression")
   );
+}
+
+function readActiveLorasFromCanvas() {
+  const graph = app?.graph;
+  if (!graph || !Array.isArray(graph._nodes)) return [];
+  const out = [];
+  const addEntry = (loraPath, strengthModel, strengthClip = null) => {
+    const lp = String(loraPath || "").trim();
+    if (!lp || lp === "None") return;
+    if (isToolOrControlLora(lp)) return;
+    const fn = lp.replace(/\\/g, "/").split("/").pop() || lp;
+    const isChar = isCharacterLora(lp);
+    const sm = Number.isFinite(Number(strengthModel)) ? Number(strengthModel) : 0.6;
+    const sc = Number.isFinite(Number(strengthClip)) ? Number(strengthClip) : Number((sm * 0.6).toFixed(2));
+    out.push({
+      rel_path: lp,
+      rel_posix: lp.replace(/\\/g, "/"),
+      filename: fn,
+      display_name: fn.replace(/\.safetensors$/i, ""),
+      slot: isChar ? "character" : "general",
+      slot_label: isChar ? "角色" : "画布已挂载",
+      strength_model: sm,
+      strength_clip: sc,
+      checked: true,
+    });
+  };
+
+  // 1. Krea2MultiLoraLoader
+  const km = graph._nodes.find((n) => n && (n.comfyClass === "Krea2MultiLoraLoader" || n.type === "Krea2MultiLoraLoader") && n.mode !== 2 && n.mode !== 4);
+  if (km) {
+    const ws = km.widgets || [];
+    for (let i = 1; i <= 10; i++) {
+      const onW = ws.find((w) => w && w.name === `lora_${i}_on`);
+      const loraW = ws.find((w) => w && w.name === `lora_${i}`);
+      const strW = ws.find((w) => w && w.name === `strength_${i}`);
+      if (onW?.value && loraW?.value && loraW.value !== "None") {
+        addEntry(loraW.value, strW?.value ?? 0.6);
+      }
+    }
+    if (out.length) return out;
+  }
+
+  // 2. Power Lora Loader (rgthree)
+  const pl = graph._nodes.find((n) => n && typeof n.type === "string" && n.type.includes("Power Lora Loader") && n.mode !== 2 && n.mode !== 4);
+  if (pl) {
+    for (const w of pl.widgets || []) {
+      if (w && typeof w.name === "string" && w.name.startsWith("lora_") && w.value && typeof w.value === "object" && w.value.on && w.value.lora) {
+        addEntry(w.value.lora, w.value.strength ?? 0.6, w.value.strengthTwo ?? w.value.strength ?? 0.6);
+      }
+    }
+    if (out.length) return out;
+  }
+
+  // 3. Native LoraLoader / LoraLoaderModelOnly
+  for (const n of graph._nodes) {
+    if (!n || n.mode === 2 || n.mode === 4) continue;
+    if (n.type === "LoraLoaderModelOnly" || n.type === "LoraLoader") {
+      const wName = (n.widgets || []).find((w) => w && w.name === "lora_name");
+      const wModel = (n.widgets || []).find((w) => w && w.name === "strength_model");
+      const wClip = (n.widgets || []).find((w) => w && w.name === "strength_clip");
+      if (wName?.value && wName.value !== "None") {
+        addEntry(wName.value, wModel?.value ?? 0.6, wClip?.value ?? wModel?.value ?? 0.6);
+      }
+    }
+  }
+  return out;
 }
 
 function setNodeWidgetVal(node, widget, val) {
@@ -649,12 +716,17 @@ function resolveComboLoraPath(loraWidget, relPath) {
   return target;
 }
 
-function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCharacterLora = false) {
+function applyLorasToCanvas(
+  selectedItems,
+  replaceOldStyleLoras = true,
+  hasNewCharacterLora = false,
+  allowEmptyClear = false
+) {
   const graph = app?.graph;
   if (!graph || !Array.isArray(graph._nodes)) {
     return { ok: false, message: "未检测到当前画布，请先打开一个工作流。" };
   }
-  if (!selectedItems.length) {
+  if (!selectedItems.length && !allowEmptyClear) {
     return { ok: false, message: "请至少勾选 1 个 LoRA。" };
   }
 
@@ -701,17 +773,22 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
 
     const merged = [...kept];
     for (const item of selectedItems) {
-      const key = normKey(item.rel_path);
-      const existing = merged.find((x) => normKey(x.lora) === key);
+      const rawPath = String(item?.rel_path || item?.rel_posix || item?.filename || "").trim();
+      if (!rawPath) continue;
+      const key = normKey(rawPath);
+      const baseKey = rawPath.replace(/\\/g, "/").split("/").pop().toLowerCase();
+      const existing = merged.find(
+        (x) => normKey(x.lora) === key || String(x.lora || "").replace(/\\/g, "/").split("/").pop().toLowerCase() === baseKey
+      );
       if (existing) {
         existing.on = true;
-        existing.lora = item.rel_path;
-        existing.strength = Number(item.strength_model);
+        existing.lora = existing.lora || rawPath;
+        existing.strength = Number(item.strength_model ?? 0.6);
       } else {
         merged.push({
           on: true,
-          lora: item.rel_path,
-          strength: Number(item.strength_model),
+          lora: rawPath,
+          strength: Number(item.strength_model ?? 0.6),
         });
       }
     }
@@ -744,6 +821,14 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
       skippedCount > 0
         ? `（当前原生加载器共 ${slotCount} 槽，已按优先级写入前 ${slotCount} 槽，余 ${skippedCount} 款未写入）`
         : "";
+    if (selectedItems.length === 0 && allowEmptyClear) {
+      return {
+        ok: true,
+        message: hasNewCharacterLora
+          ? `🧹 已清空「${node.title || node.type}」的旧风格与旧角色 LoRA（保留工具/滑块）。`
+          : `🧹 已清空「${node.title || node.type}」的旧风格 LoRA（保留角色/工具）。`,
+      };
+    }
     return {
       ok: true,
       message:
@@ -770,51 +855,85 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
           if (isToolOrControlLora(w.value.lora)) continue;
           if (isCharacterLora(w.value.lora) && !hasNewCharacterLora) continue;
           w.value = { ...w.value, on: false };
+          w.triggerDraw?.();
         }
       }
     }
 
+    const preferBackslash = existingWidgets.some(
+      (w) => w?.value && typeof w.value.lora === "string" && w.value.lora.includes("\\")
+    );
+    const fmtLoraPath = (p) => (preferBackslash ? p.replace(/\//g, "\\") : p);
+    const normBase = (p) => String(p || "").replace(/\\/g, "/").split("/").pop().toLowerCase();
+
     let updatedCount = 0;
     for (const item of selectedItems) {
-      const normTarget = item.rel_path.replace(/\//g, "\\").toLowerCase();
+      const rawPath = String(item?.rel_path || item?.rel_posix || item?.filename || "").trim();
+      if (!rawPath) continue;
+      const normTarget = rawPath.replace(/\//g, "\\").toLowerCase();
+      const targetBase = normBase(rawPath);
+      const sm = Number.isFinite(Number(item.strength_model)) ? Number(item.strength_model) : 0.6;
+      const sc = Number.isFinite(Number(item.strength_clip)) ? Number(item.strength_clip) : sm;
+
       let found = (node.widgets || []).find(
         (w) =>
           w &&
           w.value &&
           typeof w.value.lora === "string" &&
-          w.value.lora.replace(/\//g, "\\").toLowerCase() === normTarget
+          (w.value.lora.replace(/\//g, "\\").toLowerCase() === normTarget || normBase(w.value.lora) === targetBase)
       );
       if (found) {
-        found.value = {
+        const finalLora = found.value.lora && normBase(found.value.lora) === targetBase ? found.value.lora : fmtLoraPath(rawPath);
+        const nextVal = {
           ...found.value,
           on: true,
-          lora: item.rel_path,
-          strength: Number(item.strength_model),
-          strengthTwo: Number(item.strength_clip),
+          lora: finalLora,
+          strength: sm,
+          strengthTwo: found.showModelAndClip ? sc : (found.value.strengthTwo ?? null),
         };
+        found.value = nextVal;
+        found.triggerDraw?.();
+        try { found.callback?.(nextVal, app?.canvas, node, [0, 0], null); } catch {}
+        try { node.onWidgetChanged?.(found.name, nextVal, null, found); } catch {}
       } else if (typeof node.addNewLoraWidget === "function") {
-        const w = node.addNewLoraWidget(item.rel_path);
-        w.value = {
-          ...w.value,
-          on: true,
-          lora: item.rel_path,
-          strength: Number(item.strength_model),
-          strengthTwo: Number(item.strength_clip),
-        };
+        const finalLora = fmtLoraPath(rawPath);
+        const w = node.addNewLoraWidget(finalLora);
+        if (w) {
+          const nextVal = {
+            ...(w.value || {}),
+            on: true,
+            lora: finalLora,
+            strength: sm,
+            strengthTwo: w.showModelAndClip ? sc : null,
+          };
+          w.value = nextVal;
+          w.triggerDraw?.();
+          try { w.callback?.(nextVal, app?.canvas, node, [0, 0], null); } catch {}
+          try { node.onWidgetChanged?.(w.name, nextVal, null, w); } catch {}
+        }
       }
       updatedCount++;
     }
 
-    if (typeof node.computeSize === "function") {
+    if (typeof node.computeSize === "function" && Array.isArray(node.size)) {
       const comp = node.computeSize();
       node.size[1] = Math.max(node.size[1] || 120, comp[1]);
     }
     node.setDirtyCanvas?.(true, true);
     graph.setDirtyCanvas?.(true, true);
     app?.canvas?.setDirty?.(true, true);
+    try { graph.change?.(); } catch {}
     try {
       window.dispatchEvent(new CustomEvent("krea2-catalog-stack-changed"));
     } catch {}
+    if (selectedItems.length === 0 && allowEmptyClear) {
+      return {
+        ok: true,
+        message: hasNewCharacterLora
+          ? `🧹 已关闭「${node.title || node.type}」的旧风格与旧角色 LoRA（保留工具/滑块）。`
+          : `🧹 已关闭「${node.title || node.type}」的旧风格 LoRA（保留角色/工具）。`,
+      };
+    }
     return {
       ok: true,
       message: hasNewCharacterLora
@@ -828,14 +947,23 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
     .filter((n) => n && (n.type === "LoraLoaderModelOnly" || n.type === "LoraLoader"))
     .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
   if (nativeLoaders.length > 0) {
-    const first = selectedItems[0];
     const node = nativeLoaders[0];
     const wName = (node.widgets || []).find((w) => w.name === "lora_name");
     const wModel = (node.widgets || []).find((w) => w.name === "strength_model");
     const wClip = (node.widgets || []).find((w) => w.name === "strength_clip");
-    if (wName) setNodeWidgetVal(node, wName, resolveComboLoraPath(wName, first.rel_path));
-    if (wModel) setNodeWidgetVal(node, wModel, Number(first.strength_model));
-    if (wClip) setNodeWidgetVal(node, wClip, Number(first.strength_clip));
+    if (!selectedItems.length && allowEmptyClear) {
+      if (wModel) setNodeWidgetVal(node, wModel, 0);
+      if (wClip) setNodeWidgetVal(node, wClip, 0);
+      node.setDirtyCanvas?.(true, true);
+      graph.setDirtyCanvas?.(true, true);
+      app?.canvas?.setDirty?.(true, true);
+      return { ok: true, message: `🧹 已将单槽「${node.title || node.type}」权重归零。` };
+    }
+    const first = selectedItems[0];
+    const firstPath = String(first?.rel_path || first?.rel_posix || first?.filename || "").trim();
+    if (wName && firstPath) setNodeWidgetVal(node, wName, resolveComboLoraPath(wName, firstPath));
+    if (wModel) setNodeWidgetVal(node, wModel, Number(first.strength_model ?? 0.6));
+    if (wClip) setNodeWidgetVal(node, wClip, Number(first.strength_clip ?? first.strength_model ?? 0.6));
     if (node.mode === 4) node.mode = 0;
     node.setDirtyCanvas?.(true, true);
     graph.setDirtyCanvas?.(true, true);
@@ -1312,7 +1440,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.7.1";
+  const FRONTEND_VERSION = "1.7.3";
   const state = {
     imageB64: "",
     refNaturalW: 0,
@@ -1389,7 +1517,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.1</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.3</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <button class="rsl-btn rsl-btn-sm" data-act="open-gallery" data-role="gallery-btn" title="打开大屏可视化风格走廊（72 套精选实战大片 · 0 API 纯离线一键出图 + 收藏本地图）" style="border-color:rgba(56,189,248,0.48); background:rgba(14,116,144,0.22); color:#bae6fd;">🏛️ 走廊</button>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
@@ -1401,7 +1529,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.7.1，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>智能识别度调节、72 套大屏风格走廊、C 站一键安装与成图自动精修可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.7.3，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>风格走廊单人换角防双人修复、本地已装自动召回与视觉质检精修可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -2761,6 +2889,7 @@ function renderRefStylePanel(container) {
               <label class="rsl-check-row" style="gap:5px;">
                 <input type="checkbox" data-mcheck="${idx}" ${m.checked !== false ? "checked" : ""} />
                 <span class="rsl-lora-name">${escapeHtml(m.display_name || m.filename)}</span>
+                ${m.recalled_from_civitai ? `<span class="rsl-pill rsl-pill-ok" style="font-size:9.5px; padding:1px 5px;">♻️ 本地自动召回</span>` : ""}
               </label>
               <span class="rsl-pill rsl-pill-slot">${escapeHtml(m.slot_label || m.slot || "画风")}</span>
             </div>
@@ -2878,6 +3007,7 @@ function renderRefStylePanel(container) {
           : "🌐 在线画风推荐";
       }
       const noteParts = [];
+      if (civ.recall_note) noteParts.push(civ.recall_note);
       if (civ.platform_note) noteParts.push(civ.platform_note);
       if (civ.style_prompt) noteParts.push(`提取画风词：${civ.style_prompt}`);
       else if (civ.keywords?.length) noteParts.push(`检索关键词：${civ.keywords.join(", ")}`);
@@ -2890,18 +3020,23 @@ function renderRefStylePanel(container) {
         const prevSrc = String(item.preview_b64 || "").startsWith("data:image/") ? escapeHtml(item.preview_b64) : "";
         const vidKey = `style:${item.version_id || item.model_id || item.name}`;
         state.civitaiInstallItems[vidKey] = { ...item, category: "style" };
+        const isInstalled = Boolean(item.already_installed);
+        const actionBtnHtml = isInstalled
+          ? `<span class="rsl-pill rsl-pill-ok" title="本地已安装：${escapeHtml(item.local_rel_path || item.local_display_name || "")}">${item.auto_recalled ? "✅ 本地已有 · 已自动召回挂载" : "✅ 本地库已安装"}</span>`
+          : `<button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载 .safetensors + 封面 + .civitai.info，并自动增量扫库 + AI 六维补档，立即可用">⬇️ 一键安装入库</button>`;
         crow.innerHTML = `
           ${prevSrc ? `<img class="rsl-lora-thumb" src="${prevSrc}" alt="" />` : `<div class="rsl-lora-thumb">🌐</div>`}
           <div>
             <div class="rsl-lora-name">${escapeHtml(item.name)}</div>
             <div class="rsl-lora-meta">
               <b style="color:#6ee7b7;">${escapeHtml(item.base_model)}</b> · ${escapeHtml(item.size_mb)}MB · 下载 ${escapeHtml(item.downloads)}
+              ${isInstalled && item.local_rel_path ? `<br/><span style="color:#6ee7b7;">本地文件: ${escapeHtml(item.local_rel_path)}</span>` : ""}
               ${tw ? `<br/>触发词: <span style="color:#93c5fd;">${escapeHtml(tw)}</span>` : ""}
             </div>
             <div class="rsl-btn-row" style="margin-top:4px; gap:6px;">
-              <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载 .safetensors + 封面 + .civitai.info，并自动增量扫库 + AI 六维补档，立即可用">⬇️ 一键安装入库</button>
+              ${actionBtnHtml}
               <a class="rsl-link" href="${safeHttpUrl(item.civitai_url)}" target="_blank" rel="noopener noreferrer">原页 ↗</a>
-              <a class="rsl-link" style="color:#94a3b8;" href="${safeHttpUrl(item.download_url)}" target="_blank" rel="noopener noreferrer">浏览器下载 ↓</a>
+              ${isInstalled ? "" : `<a class="rsl-link" style="color:#94a3b8;" href="${safeHttpUrl(item.download_url)}" target="_blank" rel="noopener noreferrer">浏览器下载 ↓</a>`}
             </div>
           </div>
         `;
@@ -4094,10 +4229,13 @@ function renderRefStylePanel(container) {
             pwEditor.value = curPrompt;
           }
         }
-        const activeLoras = [
+        let activeLoras = [
           ...state.editedCharMatches.filter((m) => m.checked),
           ...state.editedMatches.filter((m) => m.checked),
         ];
+        if (!activeLoras.length) {
+          activeLoras = readActiveLorasFromCanvas();
+        }
         const res = await apiPost("/refstyle/refine_diff", {
           ref_image_b64: state.imageB64,
           gen_image_b64: state.refineGenB64,
@@ -4129,39 +4267,76 @@ function renderRefStylePanel(container) {
         showToast("refine-msg", "请先运行视觉质检生成精修方案。", "info");
         return;
       }
-      snapshotCanvasState({ app, findPrimaryPositivePromptWidget, findPrimaryResolutionTarget });
-      const ubRef = $('[data-role="sidebar-undo-btn"]');
-      if (ubRef) ubRef.disabled = !hasCanvasUndo();
+      try {
+        snapshotCanvasState({ app, findPrimaryPositivePromptWidget, findPrimaryResolutionTarget });
+        const ubRef = $('[data-role="sidebar-undo-btn"]');
+        if (ubRef) ubRef.disabled = !hasCanvasUndo();
+      } catch {}
+
       const msgs = [];
       let allOk = true;
       const bm = getSelectedBaseModelInfo();
-      if (Array.isArray(rf.updated_style_loras)) {
-        state.editedMatches = rf.updated_style_loras.map((x) => ({ ...x, checked: true }));
-        renderEditableStyleMatchesList(bm.displayName);
+      const normRefineItem = (x) => {
+        const rp = String(x?.rel_path || x?.rel_posix || x?.filename || "").trim();
+        const fn = String(x?.filename || (rp ? rp.replace(/\\/g, "/").split("/").pop() : "")).trim();
+        return {
+          ...x,
+          rel_path: rp || fn,
+          filename: fn || rp,
+          strength_model: Number.isFinite(Number(x?.strength_model)) ? Number(x.strength_model) : 0.5,
+          strength_clip: Number.isFinite(Number(x?.strength_clip)) ? Number(x.strength_clip) : Number((Number(x?.strength_model ?? 0.5) * 0.6).toFixed(2)),
+          checked: true,
+        };
+      };
+
+      try {
+        if (Array.isArray(rf.updated_style_loras)) {
+          state.editedMatches = rf.updated_style_loras.map(normRefineItem).filter((x) => x.rel_path);
+          renderEditableStyleMatchesList(bm.displayName);
+        }
+        if (Array.isArray(rf.updated_char_loras) && rf.updated_char_loras.length) {
+          state.editedCharMatches = rf.updated_char_loras.map(normRefineItem).filter((x) => x.rel_path);
+        }
+        const combined = [
+          ...state.editedCharMatches.filter((m) => m.checked && (m.rel_path || m.filename)),
+          ...state.editedMatches.filter((m) => m.checked && (m.rel_path || m.filename)),
+        ];
+        if (combined.length > 0) {
+          const replaceOld = Boolean($('[data-in="replace_style_slots"]')?.checked ?? true);
+          const lr = applyLorasToCanvas(combined, replaceOld, state.editedCharMatches.some((m) => m.checked));
+          msgs.push(lr.message);
+          if (!lr.ok) allOk = false;
+        }
+      } catch (e) {
+        allOk = false;
+        msgs.push(`❌ LoRA 写入异常：${e?.message || e}`);
       }
-      if (Array.isArray(rf.updated_char_loras) && rf.updated_char_loras.length) {
-        state.editedCharMatches = rf.updated_char_loras.map((x) => ({ ...x, checked: true }));
+
+      try {
+        const cleanRefinedPrompt = String(rf.refined_prompt || "").trim();
+        if (cleanRefinedPrompt) {
+          if (pwEditor) {
+            pwEditor.value = cleanRefinedPrompt;
+            pwEditor.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+          const pr = writePromptToCanvas(cleanRefinedPrompt);
+          msgs.push(pr.message);
+          if (!pr.ok) allOk = false;
+        }
+      } catch (e) {
+        allOk = false;
+        msgs.push(`❌ 提示词写入异常：${e?.message || e}`);
       }
-      const combined = [
-        ...state.editedCharMatches.filter((m) => m.checked),
-        ...state.editedMatches.filter((m) => m.checked),
-      ];
-      if (combined.length > 0) {
-        const replaceOld = Boolean($('[data-in="replace_style_slots"]')?.checked ?? true);
-        const lr = applyLorasToCanvas(combined, replaceOld, state.editedCharMatches.some((m) => m.checked));
-        msgs.push(lr.message);
-        if (!lr.ok) allOk = false;
+
+      try {
+        if ($('[data-in="refine_lock_seed"]')?.checked) {
+          const sr = lockCanvasSeed(state.refineGenSeed);
+          msgs.push(sr.message);
+        }
+      } catch (e) {
+        msgs.push(`⚠️ 锁种提示：${e?.message || e}`);
       }
-      if (rf.refined_prompt) {
-        pwEditor.value = rf.refined_prompt;
-        const pr = writePromptToCanvas(rf.refined_prompt);
-        msgs.push(pr.message);
-        if (!pr.ok) allOk = false;
-      }
-      if ($('[data-in="refine_lock_seed"]')?.checked) {
-        const sr = lockCanvasSeed(state.refineGenSeed);
-        msgs.push(sr.message);
-      }
+
       showToast("refine-msg", msgs.join("\n") || "✅ 精修方案已应用！", allOk ? "ok" : "err");
     }
   });

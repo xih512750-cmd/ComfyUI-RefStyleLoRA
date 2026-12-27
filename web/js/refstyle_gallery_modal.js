@@ -1114,6 +1114,33 @@ export async function openStyleGalleryModal(ctx) {
   }
 
   // --- 3-Block 1:1 Structured Prompt Accessors ---
+  function isMultiSubjectCharText(charText) {
+    const s = String(charText || "").trim();
+    if (!s) return false;
+    return /\b(2girls|2boys|2people|3girls|3boys|multiple\s+girls|multiple\s+boys|duo|couple|pair\s+of)\b|双人|两人|两个|三人|二人/i.test(
+      s
+    );
+  }
+
+  function sanitizeSceneForCharSwap(sceneText, isSingleChar) {
+    let s = String(sceneText || "").trim();
+    if (!s || !isSingleChar) return s;
+    // Strip stray subject-count tags (protects user-collected PNGs & custom scene edits from spawning a 2nd person)
+    s = s.replace(/\b(?:1girl|1boy|2girls|2boys|2people|solo|multiple\s+girls)\b/gi, "");
+    s = s.replace(/\s*,\s*(?:,\s*)+/g, ", ").replace(/^[\s,，;；]+/, "").replace(/[\s,，;；]+$/, "").trim();
+    return s;
+  }
+
+  function buildCharSwapSoloLock(card) {
+    if (!card || gState.charMode === "original") return "";
+    const b2 = getBlock2Character(card).trim();
+    if (!b2 || isMultiSubjectCharText(b2)) return "";
+    if (gState.charMode === "builtin" && gState.builtinKeepOutfit) {
+      return "strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact hair, eyes, and outfit throughout the scene";
+    }
+    return "strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact face, hair, and eyes";
+  }
+
   function getBlock1Triggers(card) {
     if (!card) return "";
     if (gState.cardTriggersOverride[card.id] !== undefined) {
@@ -1143,13 +1170,15 @@ export async function openStyleGalleryModal(ctx) {
 
   function assembleEncoderPrompt(card) {
     if (!card) return "";
-    // If untouched original mode & no block edits, still assemble cleanly or use original full prompt
     const b1 = getBlock1Triggers(card).trim();
     const b2 = getBlock2Character(card).trim();
-    const b3 = getBlock3ScenePose(card).trim();
+    const soloLock = buildCharSwapSoloLock(card);
+    const rawB3 = getBlock3ScenePose(card).trim();
+    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
     const parts = [];
     if (b1) parts.push(b1.replace(/,\s*$/, ""));
     if (b2) parts.push(b2.replace(/,\s*$/, ""));
+    if (soloLock) parts.push(soloLock);
     if (b3) parts.push(b3);
     return parts.join(", ");
   }
@@ -1158,11 +1187,14 @@ export async function openStyleGalleryModal(ctx) {
     if (!card) return "";
     const b1 = getBlock1Triggers(card).trim();
     const b2 = getBlock2Character(card).trim() || "1girl, solo, <在此替换为你的角色名称/外貌/角色LoRA触发词>";
-    const b3 = getBlock3ScenePose(card).trim();
+    const soloLock = buildCharSwapSoloLock(card);
+    const rawB3 = getBlock3ScenePose(card).trim();
+    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
     const lines = [];
     if (b1) lines.push(`[① 画风触发词（保持在最前）]\n${b1},`);
     lines.push(`[② 👤 角色替换区（只需替换这一段，即可 1:1 复刻原图！）]\n${b2},`);
-    lines.push(`[③ 🎬 1:1 原图动作 · 构图 · 光影 · 场景母版（勿动即可锁定原图神韵）]\n${b3}`);
+    if (soloLock) lines.push(`[🔒 单主体防双人锁定（换角自动注入）]\n${soloLock},`);
+    lines.push(`[③ 🎬 1:1 原图动作 · 构图 · 光影 · 场景母版（已去原角色，勿动即可锁定原图神韵）]\n${b3}`);
     return lines.join("\n\n");
   }
 
@@ -1386,11 +1418,17 @@ export async function openStyleGalleryModal(ctx) {
     if (!prevEl) return;
     const b1 = getBlock1Triggers(card).trim();
     const b2 = getBlock2Character(card).trim();
-    const b3 = getBlock3ScenePose(card).trim();
+    const soloLock = buildCharSwapSoloLock(card);
+    const rawB3 = getBlock3ScenePose(card).trim();
+    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
     const chunks = [];
     if (b1) chunks.push(`<span class="rslg-enc-t1" title="① 画风触发词（最前）">${esc(b1)}</span>`);
     if (b2) chunks.push(`<span class="rslg-enc-t2" title="② 👤 你的角色替换槽位">${esc(b2)}</span>`);
-    if (b3) chunks.push(`<span class="rslg-enc-t3" title="③ 🎬 1:1 原图动作·构图·光影·场景">${esc(b3)}</span>`);
+    if (soloLock)
+      chunks.push(
+        `<span style="color:#5eead4; background:rgba(20,184,166,0.12); padding:1px 4px; border-radius:4px;" title="🔒 单主体防双人锁定（换角自动注入）">${esc(soloLock)}</span>`
+      );
+    if (b3) chunks.push(`<span class="rslg-enc-t3" title="③ 🎬 1:1 原图动作·构图·光影·场景（已去原角色）">${esc(b3)}</span>`);
     prevEl.innerHTML = chunks.join('<span style="color:#475569;">, </span>');
   }
 
@@ -1833,18 +1871,33 @@ export async function openStyleGalleryModal(ctx) {
         let allOk = true;
         const loras = ensureCardLoraState(card).filter((l) => l.installed && l.checked);
         const missingCnt = ensureCardLoraState(card).filter((l) => !l.installed).length;
+        // Built-in characters rely on native base-model knowledge: auto-disable stale canvas character LoRAs to prevent dual-character / identity clash
+        const clearOldCharLoras = gState.charMode === "builtin";
+        const items = loras.map((l) => ({
+          rel_path: l.local_rel_path || l.filename,
+          display_name: l.display_name,
+          strength_model: Number(l.strength),
+          strength_clip: Number(l.strength),
+        }));
+        const lr = applyLorasToCanvas(items, true, clearOldCharLoras, true);
         if (loras.length > 0) {
-          const items = loras.map((l) => ({
-            rel_path: l.local_rel_path || l.filename,
-            display_name: l.display_name,
-            strength_model: Number(l.strength),
-            strength_clip: Number(l.strength),
-          }));
-          const lr = applyLorasToCanvas(items, true, false);
-          msgs.push(lr.message + (missingCnt > 0 ? `（已安全跳过 ${missingCnt} 款未安装 LoRA）` : ""));
+          msgs.push(
+            lr.message +
+              (clearOldCharLoras ? "（已自动关闭旧角色 LoRA 防双人/串戏）" : "") +
+              (missingCnt > 0 ? `（已安全跳过 ${missingCnt} 款未安装 LoRA）` : "")
+          );
           if (!lr.ok) allOk = false;
-        } else if (missingCnt > 0) {
-          msgs.push(`ℹ️ 本机暂未安装该卡的 ${missingCnt} 款风格 LoRA，已改用三段式纯画风提示词写入。`);
+        } else {
+          const cleanHint = lr.ok
+            ? clearOldCharLoras
+              ? "（已自动关闭旧风格与旧角色 LoRA 防串戏）"
+              : "（已自动关闭旧风格 LoRA 防串味）"
+            : "";
+          msgs.push(
+            (missingCnt > 0
+              ? `ℹ️ 本机暂未安装该卡的 ${missingCnt} 款风格 LoRA，已改用三段式纯画风提示词写入`
+              : `🎨 该卡为纯提示词画风配方，已跳过 LoRA 堆叠`) + cleanHint
+          );
         }
 
         const finalPrompt = assembleEncoderPrompt(card).trim();

@@ -28,7 +28,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import quote, unquote, urljoin, urlparse
 
 import requests
 from PIL import Image, ImageDraw
@@ -709,17 +709,21 @@ def visual_diff_refine(
         if not isinstance(item, dict):
             continue
         code = f"C{idx:02d}"
-        fn = str(item.get("filename") or item.get("rel_posix") or "").strip()
-        if not fn:
+        rel_p = str(item.get("rel_path") or item.get("rel_posix") or item.get("filename") or "").strip()
+        fn = str(item.get("filename") or Path(rel_p).name if rel_p else "").strip()
+        if not rel_p and not fn:
             continue
-        w = round(float(item.get("strength_model") or 0.5), 2)
-        slot = str(item.get("slot") or "general")
-        slot_lbl = str(item.get("slot_label") or config_manager.SLOT_LABELS_ZH.get(slot, slot))
-        disp = str(item.get("display_name") or Path(fn).stem)
-        note = str(item.get("style_note") or item.get("vlm_reason") or "").strip()[:90]
-        cur_map[code] = dict(item)
-        mounted_keys.add(fn.replace("\\", "/").lower())
-        mounted_keys.add(Path(fn).name.lower())
+        norm_item = dict(item)
+        norm_item["rel_path"] = rel_p or fn
+        norm_item["filename"] = fn or Path(rel_p).name
+        w = round(float(norm_item.get("strength_model") or 0.5), 2)
+        slot = str(norm_item.get("slot") or "general")
+        slot_lbl = str(norm_item.get("slot_label") or config_manager.SLOT_LABELS_ZH.get(slot, slot))
+        disp = str(norm_item.get("display_name") or Path(norm_item["filename"]).stem)
+        note = str(norm_item.get("style_note") or norm_item.get("vlm_reason") or "").strip()[:90]
+        cur_map[code] = norm_item
+        mounted_keys.add(norm_item["rel_path"].replace("\\", "/").lower())
+        mounted_keys.add(norm_item["filename"].lower())
         cur_lines.append(
             f"{code} [{slot}/{slot_lbl}] {disp} (当前权重={w:.2f})" + (f" | {note}" if note else "")
         )
@@ -733,13 +737,13 @@ def visual_diff_refine(
             items = meta.get("items") or []
             s_idx = 0
             for it in items:
-                rel_p = str(it.get("rel_posix") or it.get("filename") or "").strip()
+                rel_p = str(it.get("rel_posix") or it.get("rel_path") or it.get("filename") or "").strip()
                 if not rel_p:
                     continue
                 if rel_p.replace("\\", "/").lower() in mounted_keys or Path(rel_p).name.lower() in mounted_keys:
                     continue
                 s_idx += 1
-                if s_idx > 32:
+                if s_idx > 80:
                     break
                 code = f"S{s_idx:02d}"
                 slot = str(it.get("slot") or "general")
@@ -770,7 +774,7 @@ def visual_diff_refine(
         prompt,
         [ref_image, gen_image, detail_pair],
         provider_override=provider_override,
-        max_tokens=2560,
+        max_tokens=6144,
         timeout=150,
         thinking_mode=tm,
         image_max_side=1024,
@@ -871,13 +875,18 @@ def visual_diff_refine(
             prev_paths = sp.get("preview_paths") or []
             first_prev = next((p for p in prev_paths if p and not str(p).startswith("<") and Path(p).is_file()), "")
             slot = str(sp.get("slot") or "general")
+            sp_rel = str(sp.get("rel_path") or sp.get("rel_posix") or sp.get("filename") or "")
+            sp_fn = str(sp.get("filename") or Path(sp_rel).name)
             added_item = {
-                "filename": str(sp.get("rel_posix") or sp.get("filename")),
-                "display_name": str(sp.get("display_name") or sp.get("filename")),
+                "rel_path": sp_rel,
+                "rel_posix": str(sp.get("rel_posix") or sp_rel.replace("\\", "/")),
+                "filename": sp_fn,
+                "display_name": str(sp.get("display_name") or Path(sp_fn).stem),
                 "slot": slot,
                 "slot_label": config_manager.SLOT_LABELS_ZH.get(slot, slot),
                 "triggers": list(sp.get("triggers") or []),
                 "preview_path": first_prev,
+                "preview_url": (f"/refstyle/preview?path={quote(first_prev)}" if first_prev else ""),
                 "style_note": str(sp.get("style_note") or ""),
                 "strength_model": new_w,
                 "strength_clip": round(new_w * 0.6, 2),

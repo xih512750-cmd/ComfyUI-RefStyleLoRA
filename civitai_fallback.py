@@ -28,6 +28,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 import urllib.parse
 
@@ -103,7 +104,8 @@ _STAGE1_SHORTLIST_PROMPT = """你是顶级 AI 绘画美术总监与风格 LoRA �
 请观察【图1：目标参考图全图】和【图2：目标参考图局部高清笔触/线稿特写】（严格忽略角色身份、发色与服装，只看线稿粗细、笔触质感、上色技法、光影类型、阴影对比与画风气质），再通读下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】。
 
 你的任务是「宽进严选的语义海选」：
-- 从全库 `L01..L{num_catalog:02d}` 中，仅凭「笔触、线稿、画风、光影、阴影、材质」的语义匹配度，挑出**最值得进入下一步高清大图复核的最多 {shortlist_max} 款候选**（优先覆盖：主画风/画师 3–5 款 + 光影胶片 2–3 款 + 次元基底/画质增强 1–2 款）。
+- 从全库 `L01..L{num_catalog:02d}` 中，仅凭「笔触、线稿、画风、光影、阴影、材质、跨次元实景融合、特殊镜头」的语义匹配度，挑出**最值得进入下一步高清大图复核的最多 {shortlist_max} 款候选**（优先覆盖：特种跨次元/实拍融合或主画风/画师 3–5 款 + 光影胶片 2–3 款 + 次元基底/画质增强 1–2 款）。
+- **核心特种特征绝不漏选**：若参考图呈现「二次元角色融入真实实拍摄影环境（Anime in Real / 破壁实景）」、「广角鱼眼镜头」、「黑白/淡彩铅笔草图」、「水彩墨线」、「暗黑哥特/明暗对照」等鲜明核心特征，**必须第一时间将本地库中对应的特种 LoRA（例如 `Anime in Real` / `in_real` / `Fisheye` 等）选入候选清单首位**！
 - **切勿被颜色主调局限**：只要某款 LoRA 的线稿、笔触、画师气质或光影机制高度契合，就必须入选，不要因为猜测它封面色调不同而漏掉！
 - 同一 LoRA 的不同版本只选 1 个。
 
@@ -132,7 +134,8 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
   - **高清大图核验与防封面偏见并重**：重点对照标有 `[高清图x]` 的候选预览细节（线稿、笔触、光晕）剔除画风其实不搭的假候选；同时牢记许多画师/光影 LoRA 的封面图只展示单一题材（例如极光旧梦封面可能是复古车厢、Film Bloom 封面可能是暗调茶室），务必结合「LoRA 名称、效果说明、训练词与高清预览图」综合对照上面 6 个维度判断！
   - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**；未标 `[高清图x]` 但名称/说明极契合的也可入选）。
   - {slot_instruction}
-  - `base_medium`（次元基底）始终最多选 1 款；**若所选画师 LoRA 本身已能确立二次元/插画画风，则不要额外硬塞通用基底 LoRA**。
+  - `base_medium`（次元基底）常规选 0–1 款；**但特种跨次元/实拍融合类（如 `Anime in Real / 二次元融入真实实拍 / in_real`）属于核心破壁媒介：只要参考图呈现「2D 动漫角色置身真实实拍背景/35mm摄影实景」，必须首要必选该款 LoRA，绝不可因同时选了平涂线稿（如 `linanime` / `Flat`）或画师 LoRA 而遗漏，允许与 1 款平涂线稿基底叠加！**
+  - 若参考图明显具有「广角鱼眼畸变/强前景透视」且本地库有鱼眼 LoRA（如 `Fisheye`），同样务必选中。
   - `enhancer_fx`（画质/材质增强）最多选 1～2 款，切勿堆砌增强器而忽略真正对应的 `lighting_film`（光影/胶片/阴影）层。
   - 同一 LoRA 的不同版本（如 v1.1 与 v1.3）只选 1 个。
   - 给出**自然实用的权重**：主画风约 `0.40–0.80`，辅助画师/光影/阴影/胶片约 `0.20–0.55`，画质增强约 `0.35–0.95`；单款 `<= {max_single}`，总和 `<= {max_total}`（**这两个数值只是宽松安全封顶，推荐适合就行，绝不要刻意把权重拉满到 {max_total}！**）。
@@ -716,6 +719,11 @@ def _format_catalog_lines(
     for cid, c in enumerate(catalog, 1):
         code = f"L{cid:02d}"
         tile_tag = f" [{tile_prefix}{tmap[c['index']]}]" if c["index"] in tmap else ""
+        disp = str(c.get("display_name") or "")
+        fn_stem = Path(str(c.get("filename") or "")).stem
+        fn_part = ""
+        if fn_stem and len(fn_stem) >= 3 and fn_stem.lower() not in disp.lower():
+            fn_part = f" (文件:{fn_stem[:44]})"
         trigs = ", ".join((c.get("triggers") or [])[:3])
         trig_part = f" | 触发词:{trigs}" if trigs else ""
         note = str(c.get("style_note") or "").strip()
@@ -723,7 +731,7 @@ def _format_catalog_lines(
         train_tags = [t for t in (c.get("training_tags") or [])[:5] if t and t.lower() not in note.lower()]
         train_part = f" | 训练词:{', '.join(train_tags)}" if (train_tags and not note) else ""
         lines.append(
-            f"{code} [{c['slot']}/{c['slot_label']}]{tile_tag} {c['display_name']}{trig_part}{note_part}{train_part}"
+            f"{code} [{c['slot']}/{c['slot_label']}]{tile_tag} {disp}{fn_part}{trig_part}{note_part}{train_part}"
         )
     return lines
 
@@ -1215,6 +1223,11 @@ def hybrid_rerank_local_with_vlm(
     used_indices = set()
     enhancer_count = 0
 
+    def _is_special_medium_lora(cand: Dict[str, Any]) -> bool:
+        hay = f"{cand.get('filename','')} {cand.get('display_name','')} {cand.get('style_note','')}".lower()
+        return any(k in hay for k in ("in_real", "in real", "融入真实", "破壁", "fisheye", "鱼眼"))
+
+    base_medium_regular_used = False
     for pick in vlm_picks:
         if not isinstance(pick, dict):
             continue
@@ -1235,18 +1248,22 @@ def hybrid_rerank_local_with_vlm(
         fam = c.get("family") or style_engine.extract_family_key(c.get("filename", ""))
         if fam and fam in used_families:
             continue
-        # Always cap base_medium at 1 (even in free-mix mode) & enhancer_fx at 2
-        if slot == "base_medium" and "base_medium" in used_slots:
+        is_special_med = _is_special_medium_lora(c)
+        # Allow special hybrid/lens mediums (e.g. Anime in Real / Fisheye) to stack cleanly with 1 regular base_medium (e.g. linanime)
+        if slot == "base_medium" and not is_special_med and base_medium_regular_used:
             continue
         if slot == "enhancer_fx" and enhancer_count >= 2:
             continue
-        if slot_exclusive and slot in used_slots:
+        if slot_exclusive and slot in used_slots and not is_special_med:
             continue
         w = min(max(w_raw * float(weight_scale), 0.0), float(max_single_weight))
         if len(new_matches) > 0 and w < float(min_weight):
             continue
         used_indices.add(one_based)
-        used_slots.add(slot)
+        if not is_special_med:
+            used_slots.add(slot)
+            if slot == "base_medium":
+                base_medium_regular_used = True
         if fam:
             used_families.add(fam)
         if slot == "enhancer_fx":
@@ -1660,6 +1677,201 @@ def search_and_rerank_civitai(
     }
 
 
+_GENERIC_TRIGGER_STOPWORDS = {
+    "masterpiece", "very aesthetic", "best quality", "anime", "anime style", "illustration",
+    "lighting", "dramatic", "contrast", "(chiaroscuro)", "chiaroscuro", "style", "wet",
+    "white", "yellow", "blue", "orange", "red", "black", "cinematic", "art nouveau",
+    "cyberpunk anime", "translucent", "luminescent", "psychedelic", "surreal", "neon",
+    "kaleidoscopic", "cel-shaded animation style", "manga_sketch",
+}
+
+
+def _extract_civitai_ids_from_url(url: str) -> Tuple[Optional[int], Optional[int]]:
+    s = str(url or "")
+    m_mid = re.search(r"/models/(\d+)", s)
+    m_vid = re.search(r"modelVersionId=(\d+)", s)
+    return (int(m_mid.group(1)) if m_mid else None), (int(m_vid.group(1)) if m_vid else None)
+
+
+def _compact_alnum(s: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "", str(s or "").lower())
+
+
+def _normalize_lora_stem_key(filename: str) -> str:
+    stem = Path(str(filename or "")).stem.lower()
+    stem = re.sub(r"\s*\(\d+\)$", "", stem)
+    stem = re.sub(r"(?:[-_.\s]+(?:epoch[-_]?\d+|step[-_]?\d+|ep\d+|st\d+|r\d+|v\d+(?:\.\d+)?|fp8|bf16|raw|krea2?))+$", "", stem)
+    return _compact_alnum(stem)
+
+
+def reconcile_civitai_with_local_library(
+    updated_local: Dict[str, Any],
+    civitai_res: Dict[str, Any],
+    *,
+    max_loras: int = 8,
+    max_single_weight: float = 1.00,
+    max_total_weight: float = 3.50,
+    clip_weight_ratio: float = 0.6,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """
+    Cross-check EVERY Civitai recommendation against ALL locally installed LoRAs (active catalog
+    + full disk scan across models/loras/) via 5-layer identity matching:
+      1) Civitai `version_id`  2) Civitai `model_id`  3) exact/normalized `.safetensors` filename
+      4) unique trigger word   5) compact model name containment
+    Any Civitai hit that ALREADY exists on disk is:
+      - Marked `already_installed=True` with `local_rel_path` (never telling user to re-download!)
+      - Automatically recalled & mounted into `updated_local["matches"]` if VLM missed it!
+    """
+    results = list(civitai_res.get("results") or [])
+    if not results:
+        return updated_local, civitai_res
+
+    catalog_items = list(updated_local.get("catalog_items") or [])
+    installed_all = style_engine.collect_all_installed_loras_for_dedup(catalog_items)
+
+    by_vid: Dict[int, Dict[str, Any]] = {}
+    by_mid: Dict[int, Dict[str, Any]] = {}
+    by_fn: Dict[str, Dict[str, Any]] = {}
+    by_stem: Dict[str, Dict[str, Any]] = {}
+    by_trig: Dict[str, Dict[str, Any]] = {}
+    compact_pool: List[Tuple[str, str, Dict[str, Any]]] = []
+
+    for loc in installed_all:
+        if loc.get("is_character_path"):
+            continue
+        mid, vid = _extract_civitai_ids_from_url(str(loc.get("civitai_url") or ""))
+        if vid and vid not in by_vid:
+            by_vid[vid] = loc
+        if mid and mid not in by_mid:
+            by_mid[mid] = loc
+        fn = str(loc.get("filename") or "").strip()
+        if fn:
+            by_fn.setdefault(fn.lower(), loc)
+            sk = _normalize_lora_stem_key(fn)
+            if len(sk) >= 6:
+                by_stem.setdefault(sk, loc)
+        for tr in loc.get("triggers") or []:
+            tl = str(tr or "").strip().lower()
+            if len(tl) >= 6 and tl not in _GENERIC_TRIGGER_STOPWORDS:
+                by_trig.setdefault(tl, loc)
+        fn_comp = _compact_alnum(Path(fn).stem)
+        disp_comp = _compact_alnum(str(loc.get("display_name") or ""))
+        if fn_comp or disp_comp:
+            compact_pool.append((fn_comp, disp_comp, loc))
+
+    existing_matches = [dict(m) for m in (updated_local.get("matches") or [])]
+    matched_rel_low = {str(m.get("rel_path") or "").replace("\\", "/").lower() for m in existing_matches}
+    matched_fn_low = {str(m.get("filename") or "").lower() for m in existing_matches}
+    recalled_names: List[str] = []
+    updated_results: List[Dict[str, Any]] = []
+
+    for item in results:
+        it = dict(item)
+        hit_loc: Optional[Dict[str, Any]] = None
+        hit_how = ""
+
+        vid = int(it.get("version_id") or 0)
+        mid = int(it.get("model_id") or 0)
+        cfn = str(it.get("filename") or "").strip()
+        cname = str(it.get("name") or "").strip()
+        ctws = [str(w or "").strip().lower() for w in (it.get("trained_words") or []) if str(w or "").strip()]
+
+        if vid and vid in by_vid:
+            hit_loc, hit_how = by_vid[vid], "version_id"
+        elif mid and mid in by_mid:
+            hit_loc, hit_how = by_mid[mid], "model_id"
+        elif cfn and cfn.lower() in by_fn:
+            hit_loc, hit_how = by_fn[cfn.lower()], "filename"
+        elif cfn:
+            sk = _normalize_lora_stem_key(cfn)
+            if len(sk) >= 6 and sk in by_stem:
+                hit_loc, hit_how = by_stem[sk], "stem"
+        if hit_loc is None:
+            for tw in ctws:
+                if len(tw) >= 6 and tw not in _GENERIC_TRIGGER_STOPWORDS and tw in by_trig:
+                    hit_loc, hit_how = by_trig[tw], "trigger"
+                    break
+        if hit_loc is None:
+            c_comp = _compact_alnum(cname)
+            if len(c_comp) >= 8:
+                for fn_c, disp_c, loc in compact_pool:
+                    if (fn_c and (c_comp in fn_c or (len(fn_c) >= 8 and fn_c in c_comp))) or (
+                        disp_c and len(disp_c) >= 8 and (c_comp in disp_c or disp_c in c_comp)
+                    ):
+                        hit_loc, hit_how = loc, "name"
+                        break
+
+        if hit_loc is not None:
+            loc_rel = str(hit_loc.get("rel_path") or hit_loc.get("rel_posix") or hit_loc.get("filename") or "")
+            loc_fn = str(hit_loc.get("filename") or Path(loc_rel).name)
+            loc_disp = str(hit_loc.get("display_name") or Path(loc_fn).stem)
+            it["already_installed"] = True
+            it["local_rel_path"] = loc_rel
+            it["local_display_name"] = loc_disp
+            it["local_match_how"] = hit_how
+
+            rel_norm = loc_rel.replace("\\", "/").lower()
+            already_in_recipe = (rel_norm in matched_rel_low) or (loc_fn.lower() in matched_fn_low)
+            if not already_in_recipe and len(existing_matches) < max_loras:
+                recall_w = round(min(float(max_single_weight), 0.65), 2)
+                recalled_entry = {
+                    "index": int(hit_loc.get("index", -1)),
+                    "rel_path": loc_rel,
+                    "filename": loc_fn,
+                    "display_name": loc_disp,
+                    "slot": str(hit_loc.get("slot") or "general"),
+                    "slot_label": str(hit_loc.get("slot_label") or "本地召回"),
+                    "strength_model": recall_w,
+                    "strength_clip": round(recall_w * float(clip_weight_ratio), 2),
+                    "tone_similarity": float(it.get("tone_similarity") or 0.7),
+                    "triggers": list(hit_loc.get("triggers") or it.get("trained_words") or [])[:4],
+                    "civitai_url": str(hit_loc.get("civitai_url") or it.get("civitai_url") or ""),
+                    "preview_paths": list(hit_loc.get("preview_paths") or []),
+                    "preview_source": str(hit_loc.get("preview_source") or "local"),
+                    "vlm_reason": f"♻️ 本地库已安装（经 C 站检索核验自动召回挂载，匹配方式：{hit_how}）",
+                    "recalled_from_civitai": True,
+                }
+                existing_matches.insert(0, recalled_entry)
+                matched_rel_low.add(rel_norm)
+                matched_fn_low.add(loc_fn.lower())
+                recalled_names.append(loc_disp)
+                it["auto_recalled"] = True
+            else:
+                it["auto_recalled"] = False
+        else:
+            it["already_installed"] = False
+            it["auto_recalled"] = False
+
+        updated_results.append(it)
+
+    new_local = dict(updated_local)
+    new_civ = dict(civitai_res)
+    new_civ["results"] = updated_results
+    new_civ["recalled_local_names"] = recalled_names
+
+    if recalled_names:
+        # Respect max_total_weight cap cleanly after recall
+        tot = sum(float(m.get("strength_model") or 0.0) for m in existing_matches)
+        if tot > float(max_total_weight) and tot > 1e-6:
+            ratio = float(max_total_weight) / tot
+            for m in existing_matches:
+                m["strength_model"] = round(float(m["strength_model"]) * ratio, 2)
+                m["strength_clip"] = round(float(m["strength_model"]) * float(clip_weight_ratio), 2)
+        new_local["matches"] = existing_matches
+        merged_trigs: List[str] = []
+        for m in existing_matches:
+            for t in m.get("triggers") or []:
+                if t and t not in merged_trigs:
+                    merged_trigs.append(t)
+        new_local["trigger_prompt"] = ", ".join(merged_trigs)
+        recall_note = f"♻️ 已自动核验并从本地库召回 {len(recalled_names)} 款已安装 LoRA：{'、'.join(recalled_names)}（已加入上方本地配方，无需重复下载）"
+        new_civ["recall_note"] = recall_note
+        if new_local.get("report"):
+            new_local["report"] = recall_note + "\n" + str(new_local["report"])
+
+    return new_local, new_civ
+
+
 def run_online_pipeline(
     reference_image: Image.Image,
     local_result: Dict[str, Any],
@@ -1813,6 +2025,14 @@ def run_online_pipeline(
             civitai_res["platform_note"] = (
                 f"已严格锁定「{base_disp}」底模检索（绝不混入 Krea 2 / SDXL / Illustrious 不兼容模型）；也可点下方 HuggingFace / LiblibAI 补充搜索。"
             )
+        updated_local, civitai_res = reconcile_civitai_with_local_library(
+            updated_local,
+            civitai_res,
+            max_loras=max_loras,
+            max_single_weight=max_single_weight,
+            max_total_weight=max_total_weight,
+            clip_weight_ratio=clip_weight_ratio,
+        )
         return updated_local, civitai_res
     except Exception as e:
         return updated_local, {

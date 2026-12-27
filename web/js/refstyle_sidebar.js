@@ -1312,7 +1312,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.7.0";
+  const FRONTEND_VERSION = "1.7.1";
   const state = {
     imageB64: "",
     refNaturalW: 0,
@@ -1332,6 +1332,8 @@ function renderRefStylePanel(container) {
     arWidth: 832,
     arHeight: 1248,
     arAutoSync: true,
+    covMode: "auto",
+    covThreshold: 65,
     activeFramingIds: [],
     lastResult: null,
     editedMatches: [],
@@ -1361,6 +1363,12 @@ function renderRefStylePanel(container) {
     }
     const savedSync = localStorage.getItem("rsl_ar_auto_sync");
     if (savedSync === "0") state.arAutoSync = false;
+    const savedCovMode = localStorage.getItem("rsl_cov_mode");
+    if (savedCovMode === "auto" || savedCovMode === "manual") state.covMode = savedCovMode;
+    const savedCovThr = localStorage.getItem("rsl_cov_threshold");
+    if (savedCovThr !== null && savedCovThr !== "" && Number.isFinite(Number(savedCovThr))) {
+      state.covThreshold = Math.max(0, Math.min(100, Math.round(Number(savedCovThr))));
+    }
   } catch {}
 
   const DEFAULT_BASE_PRESETS = {
@@ -1381,7 +1389,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.0</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.7.1</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <button class="rsl-btn rsl-btn-sm" data-act="open-gallery" data-role="gallery-btn" title="打开大屏可视化风格走廊（72 套精选实战大片 · 0 API 纯离线一键出图 + 收藏本地图）" style="border-color:rgba(56,189,248,0.48); background:rgba(14,116,144,0.22); color:#bae6fd;">🏛️ 走廊</button>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
@@ -1393,7 +1401,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.7.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>72 套大屏风格走廊、C 站一键安装、成图自动精修与多图导演台可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.7.1，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>智能识别度调节、72 套大屏风格走廊、C 站一键安装与成图自动精修可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -1551,6 +1559,33 @@ function renderRefStylePanel(container) {
           <input type="checkbox" data-in="slot_exclusive" checked />
           <span>4槽防打架</span>
         </label>
+      </div>
+
+      <!-- Adaptive / Manual Local Coverage Recognition Threshold (Replaces Fixed 60%) -->
+      <div data-role="cov-policy-wrap" style="background:#0d1320; border:1px solid #223047; border-radius:7px; padding:6px 8px; display:flex; flex-direction:column; gap:5px;">
+        <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+          <span style="font-size:11px; color:#cbd5e1; font-weight:600;" title="控制本地风格 LoRA 覆盖度低于多少时自动去 C 站补充更适配的模型（不再固定死卡 60%）">🎯 本地识别度门槛</span>
+          <div class="rsl-tier-group" data-role="cov-mode-group">
+            <button type="button" class="rsl-tier-btn active" data-act="cov-mode" data-cmode="auto" title="按本地库容、多层命中强度、画风缺口与底模生态智能动态计算 50%–85% 门槛">🤖 自动调节</button>
+            <button type="button" class="rsl-tier-btn" data-act="cov-mode" data-cmode="manual" title="手动滑动 0%–100% 精准控制触发 C 站补搜的覆盖度门槛">🎛️ 手动滑块</button>
+          </div>
+        </div>
+        <div data-role="cov-auto-hint" style="font-size:10.5px; color:#94a3b8; line-height:1.35;">
+          🤖 智能动态评估：按库容、多层命中与画风缺口自动升降（50%–85%），不因死卡 60% 错过更优模型
+        </div>
+        <div data-role="cov-manual-box" class="rsl-hidden" style="display:flex; flex-direction:column; gap:4px;">
+          <div style="display:flex; align-items:center; gap:6px;">
+            <input type="range" data-in="cov_threshold" min="0" max="100" step="5" value="65" style="flex:1; accent-color:#6366f1;" />
+            <span data-role="cov-threshold-val" style="min-width:36px; text-align:right; font-family:Consolas,monospace; font-size:11.5px; font-weight:700; color:#a5b4fc;">65%</span>
+          </div>
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">
+            <button type="button" class="rsl-chip" data-act="cov-preset" data-cval="0" title="仅用本地，绝不触发 C 站补搜">仅本地 0%</button>
+            <button type="button" class="rsl-chip" data-act="cov-preset" data-cval="55" title="偏宽松，优先用本地现成 LoRA">宽松 55%</button>
+            <button type="button" class="rsl-chip" data-act="cov-preset" data-cval="65" title="标准均衡">均衡 65%</button>
+            <button type="button" class="rsl-chip" data-act="cov-preset" data-cval="80" title="偏严格，稍有差距就去 C 站找更适配的">严格 80%</button>
+            <button type="button" class="rsl-chip" data-act="cov-preset" data-cval="100" title="每次都同步去 C 站检索对比推荐">必搜对比 100%</button>
+          </div>
+        </div>
       </div>
 
       <details class="rsl-details">
@@ -1977,6 +2012,42 @@ function renderRefStylePanel(container) {
     }
   }
 
+  function renderCoveragePolicyUI(livePolicy = null) {
+    const isAuto = state.covMode !== "manual";
+    root.querySelectorAll('[data-act="cov-mode"]').forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-cmode") === (isAuto ? "auto" : "manual"));
+    });
+    const autoHint = $('[data-role="cov-auto-hint"]');
+    const manualBox = $('[data-role="cov-manual-box"]');
+    if (autoHint) {
+      autoHint.classList.toggle("rsl-hidden", !isAuto);
+      if (isAuto && livePolicy && livePolicy.reason) {
+        autoHint.style.color = livePolicy.passed ? "#6ee7b7" : "#fcd34d";
+        autoHint.textContent = `🤖 ${livePolicy.reason}`;
+      } else if (isAuto && !livePolicy) {
+        autoHint.style.color = "#94a3b8";
+        autoHint.textContent = "🤖 智能动态评估：按库容、多层命中与画风缺口自动升降（50%–85%），不因死卡 60% 错过更优模型";
+      }
+    }
+    if (manualBox) {
+      manualBox.classList.toggle("rsl-hidden", isAuto);
+      const sl = $('[data-in="cov_threshold"]');
+      const vl = $('[data-role="cov-threshold-val"]');
+      if (sl) sl.value = String(state.covThreshold);
+      if (vl) vl.textContent = `${state.covThreshold}%`;
+      manualBox.querySelectorAll('[data-act="cov-preset"]').forEach((p) => {
+        p.classList.toggle("on", Number(p.getAttribute("data-cval")) === state.covThreshold);
+      });
+    }
+  }
+
+  function saveCoveragePolicyPrefs() {
+    try {
+      localStorage.setItem("rsl_cov_mode", state.covMode);
+      localStorage.setItem("rsl_cov_threshold", String(state.covThreshold));
+    } catch {}
+  }
+
   function renderFramingChips() {
     const bar = $('[data-role="framing-chips-bar"]');
     if (!bar) return;
@@ -2122,6 +2193,8 @@ function renderRefStylePanel(container) {
 
     const slotWrap = $('[data-role="slot-toggle-wrap"]');
     if (slotWrap) slotWrap.classList.toggle("rsl-hidden", isNai);
+    const covWrap = $('[data-role="cov-policy-wrap"]');
+    if (covWrap) covWrap.classList.toggle("rsl-hidden", isNai);
 
     const charLbl = $('[data-role="char-toggle-label"]');
     if (charLbl) charLbl.textContent = isNai ? "识别角色标签" : "识别角色 LoRA";
@@ -2764,17 +2837,25 @@ function renderRefStylePanel(container) {
     } else {
       naiCard.classList.add("rsl-hidden");
       const cov = Number(data.local_coverage || Math.round(Number(data.fit_score || 0) * 100));
+      const pol = data.coverage_policy || null;
+      const effThr = Number(pol?.threshold ?? (state.covMode === "manual" ? state.covThreshold : 65));
+      const covPassed = pol ? Boolean(pol.passed) : cov >= effThr;
+      if (pol) renderCoveragePolicyUI(pol);
       const badge = $('[data-role="fit-badge"]');
       const baseTag = data.base_model_label ? `${data.base_model_label} · ` : "";
       if (data.metadata_hit) {
         badge.className = "rsl-pill rsl-pill-ok";
         badge.textContent = "⚡ PNG 元数据 100% 还原";
+        badge.title = "从原图 ComfyUI PNG 元数据直接还原";
       } else if (state.editedMatches.length) {
-        badge.className = `rsl-pill ${cov >= 60 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
-        badge.textContent = `${baseTag}匹配 ${cov}% · ${state.editedMatches.length} 款`;
+        badge.className = `rsl-pill ${covPassed ? "rsl-pill-ok" : "rsl-pill-warn"}`;
+        const modeIcon = pol?.mode === "manual" ? "🎛️" : "🤖";
+        badge.textContent = `${baseTag}匹配 ${cov}% (${modeIcon}${effThr}%) · ${state.editedMatches.length} 款`;
+        badge.title = pol?.reason || `本地覆盖度 ${cov}% vs 门槛 ${effThr}%`;
       } else {
         badge.className = "rsl-pill rsl-pill-warn";
         badge.textContent = `${baseTag}本地暂无匹配`;
+        badge.title = pol?.reason || "";
       }
       renderEditableStyleMatchesList(data.base_model_label || "");
     }
@@ -3302,6 +3383,11 @@ function renderRefStylePanel(container) {
     state.arAutoSync = Boolean(ev.target.checked);
     saveAspectPrefs();
   });
+  $('[data-in="cov_threshold"]')?.addEventListener("input", (ev) => {
+    state.covThreshold = Math.max(0, Math.min(100, Math.round(Number(ev.target.value || 65))));
+    saveCoveragePolicyPrefs();
+    renderCoveragePolicyUI();
+  });
 
   $('[data-in="custom_base_model"]').addEventListener("input", () => {
     const val = ($('[data-in="custom_base_model"]').value || "").trim();
@@ -3330,6 +3416,17 @@ function renderRefStylePanel(container) {
     } else if (act === "scroll-ar") {
       $('[data-role="aspect-card"]')?.scrollIntoView({ behavior: "smooth", block: "nearest" });
       updateCanvasResolutionBadge();
+    } else if (act === "cov-mode") {
+      const m = btn.getAttribute("data-cmode") === "manual" ? "manual" : "auto";
+      state.covMode = m;
+      saveCoveragePolicyPrefs();
+      renderCoveragePolicyUI();
+    } else if (act === "cov-preset") {
+      const v = Math.max(0, Math.min(100, Math.round(Number(btn.getAttribute("data-cval") || 65))));
+      state.covMode = "manual";
+      state.covThreshold = v;
+      saveCoveragePolicyPrefs();
+      renderCoveragePolicyUI();
     } else if (act === "ar-tier") {
       const tier = btn.getAttribute("data-tier") || "1k";
       state.arTier = tier;
@@ -3589,6 +3686,8 @@ function renderRefStylePanel(container) {
           enable_character_match: $('[data-in="enable_character_match"]').checked,
           exclude_loras: $('[data-in="exclude_loras"]').value.trim(),
           manual_query: manualQ,
+          coverage_threshold_mode: state.covMode,
+          coverage_threshold: state.covThreshold,
         });
         if (res.ok) {
           renderMatchResults(res);
@@ -4082,6 +4181,7 @@ function renderRefStylePanel(container) {
   };
 
   renderAspectRatioGrid();
+  renderCoveragePolicyUI();
   renderFramingChips();
   refreshStatus();
   checkForUpdates();

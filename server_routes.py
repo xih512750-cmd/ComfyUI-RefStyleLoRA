@@ -225,6 +225,7 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
         "metadata_hit": bool(res.get("metadata_hit", False)),
         "local_coverage": int(res.get("local_coverage", 0)),
         "fit_score": float(res.get("fit_score", 0.0)),
+        "coverage_policy": res.get("coverage_policy"),
         "needs_fallback": bool(res.get("needs_fallback", False)),
         "vlm_error": str(res.get("vlm_error") or ""),
         "trigger_prompt": res.get("trigger_prompt", ""),
@@ -437,6 +438,13 @@ async def handle_match(request: web.Request) -> web.Response:
     manual_query = str(body.get("manual_query") or "").strip()
     read_png_metadata = bool(body.get("read_png_metadata", False))
     enable_character_match = bool(body.get("enable_character_match", True))
+    coverage_threshold_mode = str(body.get("coverage_threshold_mode") or "auto").strip().lower()
+    if coverage_threshold_mode not in ("auto", "manual"):
+        coverage_threshold_mode = "auto"
+    try:
+        coverage_threshold = max(0, min(100, int(body.get("coverage_threshold", 65))))
+    except Exception:
+        coverage_threshold = 65
 
     def _run_sync() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
@@ -519,6 +527,8 @@ async def handle_match(request: web.Request) -> web.Response:
                         manual_query=manual_query,
                         base_model=base_model,
                         custom_base_model=custom_base_model,
+                        coverage_threshold_mode=coverage_threshold_mode,
+                        coverage_threshold=coverage_threshold,
                     )
                     f_char = pool.submit(
                         ctx_char.run,
@@ -545,6 +555,8 @@ async def handle_match(request: web.Request) -> web.Response:
                     manual_query=manual_query,
                     base_model=base_model,
                     custom_base_model=custom_base_model,
+                    coverage_threshold_mode=coverage_threshold_mode,
+                    coverage_threshold=coverage_threshold,
                 )
 
             payload = _serialize_match_for_ui(local_res)

@@ -136,7 +136,7 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
   - `enhancer_fx`（画质/材质增强）最多选 1～2 款，切勿堆砌增强器而忽略真正对应的 `lighting_film`（光影/胶片/阴影）层。
   - 同一 LoRA 的不同版本（如 v1.1 与 v1.3）只选 1 个。
   - 给出**自然实用的权重**：主画风约 `0.40–0.80`，辅助画师/光影/阴影/胶片约 `0.20–0.55`，画质增强约 `0.35–0.95`；单款 `<= {max_single}`，总和 `<= {max_total}`（**这两个数值只是宽松安全封顶，推荐适合就行，绝不要刻意把权重拉满到 {max_total}！**）。
-  - 评估本地覆盖度 `local_coverage`（0–100，若本地缺失核心画风则设 `need_civitai: true`），并输出纯英文画风检索词。
+  - 评估本地覆盖度 `local_coverage`（0–100，若本地缺失核心画风则设 `need_civitai: true` 并在 `missing_aspects` 中用 25 字内简述缺失的画风/笔触/光影要素，完整覆盖则留空字符串 `""`），并输出纯英文画风检索词。
 
 【本地风格 LoRA 全库清单（JSON 中的 id 必须使用最左侧的 Lxx）】：
 {cand_list}
@@ -153,6 +153,7 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
   }},
   "local_coverage": 85,
   "need_civitai": false,
+  "missing_aspects": "",
   "selected": [
     {{"id": "L07", "weight": 0.55, "reason": "简短中文理由（对应哪个维度）"}}
   ],
@@ -915,6 +916,120 @@ def auto_generate_style_notes_vlm(
     }
 
 
+def compute_adaptive_coverage_decision(
+    coverage: int,
+    selected_matches: List[Dict[str, Any]],
+    catalog_size: int,
+    vlm_need_civitai: bool = False,
+    missing_aspects: str = "",
+    base_model_id: str = "krea2",
+    coverage_threshold_mode: str = "auto",
+    coverage_threshold: int = 65,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Decide whether local LoRA coverage is sufficient or should trigger Civitai fallback.
+
+    Modes:
+      - "auto" (default): Dynamically computes threshold (50%-85%) from local catalog richness,
+        matched recipe depth/slot synergy, VLM core-gap signal, and target base-model ecosystem.
+      - "manual": Strictly follows user's custom 0-100 threshold (0 = local-only, 100 = always search Civitai).
+    """
+    cov = int(np.clip(int(coverage), 0, 100))
+    mode = "manual" if str(coverage_threshold_mode or "auto").strip().lower() == "manual" else "auto"
+    manual_thr = int(np.clip(int(coverage_threshold if coverage_threshold is not None else 65), 0, 100))
+    clean_missing = str(missing_aspects or "").strip()
+
+    if mode == "manual":
+        if manual_thr <= 0:
+            need = False
+            reason = f"手动纯本地模式（0%）：跳过 C 站补搜（当前本地覆盖度 {cov}%）"
+        elif manual_thr >= 100:
+            need = True
+            reason = f"手动必搜对比模式（100%）：同步检索 C 站补充对比（当前本地覆盖度 {cov}%）"
+        else:
+            no_hit = len(selected_matches) == 0
+            need = no_hit or (cov < manual_thr)
+            if no_hit:
+                reason = f"手动识别度门槛 {manual_thr}%：本地未命中适配 LoRA，自动补搜 C 站"
+            elif need:
+                reason = f"手动识别度门槛 {manual_thr}%：本地覆盖度 {cov}% < {manual_thr}%，自动补搜 C 站"
+            else:
+                reason = f"手动识别度门槛 {manual_thr}%：本地覆盖度 {cov}% ≥ {manual_thr}%，已达标"
+        return need, {
+            "mode": "manual",
+            "threshold": manual_thr,
+            "coverage": cov,
+            "passed": not need,
+            "missing_aspects": clean_missing,
+            "reason": reason,
+        }
+
+    # --- Auto Adaptive Mode ---
+    if catalog_size <= 0 or len(selected_matches) == 0:
+        reason = "智能自动调节：本地未命中适配风格 LoRA → 自动触发 C 站补搜"
+        return True, {
+            "mode": "auto",
+            "threshold": 100,
+            "coverage": cov,
+            "passed": False,
+            "missing_aspects": clean_missing,
+            "reason": reason,
+        }
+
+    factors: List[str] = []
+    if catalog_size <= 6:
+        thr = 75
+        factors.append(f"小库({catalog_size}款)基线75%")
+    elif catalog_size <= 19:
+        thr = 68
+        factors.append(f"中库({catalog_size}款)基线68%")
+    elif catalog_size <= 49:
+        thr = 65
+        factors.append(f"精库({catalog_size}款)基线65%")
+    else:
+        thr = 62
+        factors.append(f"大库({catalog_size}款)基线62%")
+
+    slots = {str(m.get("slot") or "general") for m in selected_matches}
+    tot_w = sum(float(m.get("strength_model") or 0.0) for m in selected_matches)
+    has_primary = bool(slots & {"artist_style", "base_medium"})
+    has_lighting = "lighting_film" in slots
+
+    if len(selected_matches) == 1:
+        top_w = float(selected_matches[0].get("strength_model") or 0.0)
+        if top_w < 0.45 or (not has_primary and not has_lighting):
+            thr += 10
+            factors.append("单款弱命中/缺主画风+10%")
+    elif len(selected_matches) >= 2 and has_primary and (has_lighting or tot_w >= 0.90):
+        thr -= 5
+        factors.append("多层协同命中-5%")
+
+    if vlm_need_civitai or clean_missing:
+        thr += 8
+        factors.append("检测到核心画风缺口+8%")
+
+    if str(base_model_id or "").lower() in ("moss", "zimage", "custom"):
+        thr -= 5
+        factors.append("新生态底模-5%")
+
+    eff_thr = int(np.clip(thr, 50, 85))
+    need = (cov < eff_thr) or (vlm_need_civitai and cov < min(85, eff_thr + 5))
+    cmp_sym = "<" if cov < eff_thr else "≥"
+    verdict = "触发 C 站补搜" if need else "本地已达标"
+    reason = f"智能动态门槛 {eff_thr}%（{' · '.join(factors)}）｜本地 {cov}% {cmp_sym} {eff_thr}% → {verdict}"
+    if clean_missing:
+        reason += f"｜缺口：{clean_missing}"
+
+    return need, {
+        "mode": "auto",
+        "threshold": eff_thr,
+        "coverage": cov,
+        "passed": not need,
+        "missing_aspects": clean_missing,
+        "reason": reason,
+    }
+
+
 def hybrid_rerank_local_with_vlm(
     reference_image: Image.Image,
     local_result: Dict[str, Any],
@@ -926,6 +1041,9 @@ def hybrid_rerank_local_with_vlm(
     slot_exclusive: bool = True,
     weight_scale: float = 1.0,
     provider_override: Optional[str] = None,
+    coverage_threshold_mode: str = "auto",
+    coverage_threshold: int = 65,
+    base_model_id: str = "krea2",
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     High-Accuracy Online Visual Style Review (v1.5.0):
@@ -946,8 +1064,21 @@ def hybrid_rerank_local_with_vlm(
     if not catalog:
         kw_info = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
         kw_info["local_coverage"] = 0
-        kw_info["need_civitai"] = True
+        need_empty, pol_empty = compute_adaptive_coverage_decision(
+            coverage=0,
+            selected_matches=[],
+            catalog_size=0,
+            vlm_need_civitai=True,
+            missing_aspects="当前底模本地风格 LoRA 库为空",
+            base_model_id=base_model_id,
+            coverage_threshold_mode=coverage_threshold_mode,
+            coverage_threshold=coverage_threshold,
+        )
+        kw_info["need_civitai"] = need_empty
+        kw_info["coverage_policy"] = pol_empty
         updated_empty = dict(local_result)
+        updated_empty["coverage_policy"] = pol_empty
+        updated_empty["needs_fallback"] = need_empty
         if kw_info.get("style_analysis"):
             updated_empty["style_analysis"] = kw_info["style_analysis"]
         if kw_info.get("style_prompt"):
@@ -1066,7 +1197,8 @@ def hybrid_rerank_local_with_vlm(
             keywords.append(kw)
     style_prompt = str(parsed.get("style_prompt") or "").strip()
     coverage = int(np.clip(int(parsed.get("local_coverage") or 70), 0, 100))
-    need_civitai = bool(parsed.get("need_civitai", False)) or (coverage < 60)
+    vlm_need_civitai = bool(parsed.get("need_civitai", False))
+    missing_aspects = str(parsed.get("missing_aspects") or "").strip()
 
     raw_analysis = parsed.get("analysis") if isinstance(parsed.get("analysis"), dict) else {}
     style_analysis = {
@@ -1138,9 +1270,22 @@ def hybrid_rerank_local_with_vlm(
         if len(new_matches) >= max_loras:
             break
 
+    need_civitai, coverage_policy = compute_adaptive_coverage_decision(
+        coverage=coverage,
+        selected_matches=new_matches,
+        catalog_size=len(catalog),
+        vlm_need_civitai=vlm_need_civitai,
+        missing_aspects=missing_aspects,
+        base_model_id=base_model_id or str(local_result.get("base_model") or "krea2"),
+        coverage_threshold_mode=coverage_threshold_mode,
+        coverage_threshold=coverage_threshold,
+    )
+
     updated = dict(local_result)
     updated["local_coverage"] = coverage
     updated["fit_score"] = round(coverage / 100.0, 3)
+    updated["coverage_policy"] = coverage_policy
+    updated["needs_fallback"] = need_civitai
     updated["review_pipeline"] = {
         "mode": pipeline_mode,
         "hd_tiles": len(hd_candidates),
@@ -1167,9 +1312,10 @@ def hybrid_rerank_local_with_vlm(
         updated["trigger_prompt"] = ", ".join(merged_triggers)
         updated["needs_fallback"] = need_civitai
 
+        thr_label = f"🤖 智能门槛 {coverage_policy['threshold']}%" if coverage_policy["mode"] == "auto" else f"🎛️ 手动门槛 {coverage_policy['threshold']}%"
         lines = [
-            f"【RefStyle 在线视觉六维终审报告】档案：{updated['profile_name']}｜匹配覆盖度：{coverage}%",
-            f"状态：{'⚠️ 建议同步查看 C 站推荐' if need_civitai else '✅ 本地画风高度契合'}",
+            f"【RefStyle 在线视觉六维终审报告】档案：{updated['profile_name']}｜匹配覆盖度：{coverage}%（{thr_label}）",
+            f"决策：{coverage_policy['reason']}",
         ]
         if style_analysis:
             lbl_map = {
@@ -1200,6 +1346,7 @@ def hybrid_rerank_local_with_vlm(
     vlm_meta = {
         "local_coverage": coverage,
         "need_civitai": need_civitai,
+        "coverage_policy": coverage_policy,
         "style_analysis": style_analysis,
         "broad_tags": broad,
         "specific_terms": specific,
@@ -1528,6 +1675,8 @@ def run_online_pipeline(
     manual_query: str = "",
     base_model: str = "",
     custom_base_model: str = "",
+    coverage_threshold_mode: str = "auto",
+    coverage_threshold: int = 65,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     Primary Online-First Visual Review + Multi-Base-Model Output Pipeline:
@@ -1602,6 +1751,9 @@ def run_online_pipeline(
             slot_exclusive=slot_exclusive,
             weight_scale=weight_scale,
             provider_override=provider_override,
+            coverage_threshold_mode=coverage_threshold_mode,
+            coverage_threshold=coverage_threshold,
+            base_model_id=str(base_spec.get("id") or "krea2"),
         )
     except Exception as e:
         vlm_warning = _sanitize_error_msg(str(e))
@@ -1619,12 +1771,14 @@ def run_online_pipeline(
         }
 
     if not vlm_meta.get("need_civitai", False):
+        pol = vlm_meta.get("coverage_policy") or {}
+        pol_hint = f"（{pol['reason']}）" if pol.get("reason") else ""
         return updated_local, {
             "ok": True,
             "triggered": False,
             "style_prompt": vlm_meta.get("style_prompt", ""),
             "results": [],
-            "report": f"【在线视觉审查通过 · {base_disp}】本地匹配覆盖度 {vlm_meta.get('local_coverage', 0)}%，无需额外在线补货。"
+            "report": f"【在线视觉审查通过 · {base_disp}】本地匹配覆盖度 {vlm_meta.get('local_coverage', 0)}%{pol_hint}，无需额外在线补货。"
                       + (f"\n辅助画风词：{vlm_meta['style_prompt']}" if vlm_meta.get("style_prompt") else ""),
         }
 

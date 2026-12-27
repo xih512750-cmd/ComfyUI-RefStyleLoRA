@@ -141,6 +141,8 @@ class RefStyleLoRAMatcher:
                 "exclude_loras": ("STRING", {"default": "", "multiline": False}),
                 "custom_base_model": ("STRING", {"default": "", "multiline": False}),
                 "api_provider": (provider_choices, {"default": "default"}),
+                "coverage_threshold_mode": (["auto", "manual"], {"default": "auto"}),
+                "coverage_threshold": ("INT", {"default": 65, "min": 0, "max": 100, "step": 5}),
             },
         }
 
@@ -162,6 +164,8 @@ class RefStyleLoRAMatcher:
         exclude_loras: str = "",
         custom_base_model: str = "",
         api_provider: str = "default",
+        coverage_threshold_mode: str = "auto",
+        coverage_threshold: int = 65,
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)
         eff_base = custom_base_model.strip() or civitai_base_model
@@ -208,6 +212,8 @@ class RefStyleLoRAMatcher:
             provider_override=None if api_provider == "default" else api_provider,
             base_model=eff_base,
             custom_base_model=custom_base_model,
+            coverage_threshold_mode=coverage_threshold_mode,
+            coverage_threshold=coverage_threshold,
         )
         civitai_report = civ_res.get("report", "")
 

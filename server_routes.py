@@ -227,6 +227,7 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
         "vlm_error": str(res.get("vlm_error") or ""),
         "trigger_prompt": res.get("trigger_prompt", ""),
         "style_analysis": res.get("style_analysis") or {},
+        "review_pipeline": res.get("review_pipeline"),
         "nai_recipe": res.get("nai_recipe"),
         "report": res.get("report", ""),
         "matches": [],
@@ -439,7 +440,7 @@ async def handle_match(request: web.Request) -> web.Response:
                 if not need_scan:
                     cached_meta = style_engine.load_index(profile_name)
                     if (
-                        int(cached_meta.get("schema_version") or 0) < 3
+                        int(cached_meta.get("schema_version") or 0) < 4
                         or str(cached_meta.get("base_model") or "") != base_spec["id"]
                     ):
                         need_scan = True
@@ -690,6 +691,49 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
     return web.json_response(res)
 
 
+async def handle_enrich_notes(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            body = {}
+    except Exception:
+        body = {}
+
+    cfg = config_manager.load_raw_config()
+    base_model = str(body.get("base_model") or cfg.get("default_base_model") or "krea2").strip()
+    custom_base_model = str(body.get("custom_base_model") or cfg.get("default_custom_base_model") or "").strip()
+    configured_def_prof = str(cfg.get("default_profile") or "default_style").strip()
+    explicit_profile = str(body.get("profile_name") or "").strip()
+    profile_name = explicit_profile or config_manager.default_profile_for_base_model(
+        base_model, custom_base_model, configured_def_prof
+    )
+    overwrite_existing = bool(body.get("overwrite_existing", False))
+    provider_override = str(body.get("provider_override") or "").strip() or None
+
+    def _run_enrich() -> Dict[str, Any]:
+        tracker = civitai_fallback.TokenUsageTracker()
+        tok = civitai_fallback.set_current_token_tracker(tracker)
+        try:
+            r = civitai_fallback.auto_generate_style_notes_vlm(
+                profile_name=profile_name,
+                base_model=base_model,
+                custom_base_model=custom_base_model,
+                overwrite_existing=overwrite_existing,
+                provider_override=provider_override,
+            )
+            r["profiles"] = style_engine.list_profiles()
+            r["token_usage"] = tracker.snapshot()
+            return r
+        finally:
+            civitai_fallback.reset_current_token_tracker(tok)
+
+    try:
+        res = await asyncio.to_thread(_run_enrich)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
 async def handle_builtin_characters(request: web.Request) -> web.Response:
     try:
         data = builtin_characters.list_builtin_characters_for_ui()
@@ -731,6 +775,7 @@ def register_routes() -> bool:
         routes.post("/refstyle/config")(handle_post_config)
         routes.post("/refstyle/test_api")(handle_test_api)
         routes.post("/refstyle/index")(handle_index)
+        routes.post("/refstyle/enrich_notes")(handle_enrich_notes)
         routes.post("/refstyle/match")(handle_match)
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)

@@ -1,8 +1,8 @@
 [project]
 name = "comfyui-refstyle-lora"
 description = "Pure-online multi-base-model ComfyUI sidebar & node workbench (Krea 2 / MOSS-Image / NAI / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / Custom · 0 VRAM): 6-dim visual style LoRA review, visual aspect-ratio canvas wiring, 136 built-in character anchors, and unified prompt workbench."
-version = "1.4.0"
-license = { text = "MIT" }
+version = "1.5.0"
+license = { text = "PolyForm-Strict-1.0.0" }
 authors = [{ name = "抖音 · 歳歳念知音" }]
 dependencies = ["requests>=2.31.0"]
 

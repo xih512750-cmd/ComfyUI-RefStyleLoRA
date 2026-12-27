@@ -8,17 +8,25 @@
 
 # 🎨 ComfyUI-RefStyleLoRA
 
+> [!CAUTION]
+> **⛔ 未经许可禁止商用 · 禁止二次打包与再分发** —— 版权所有 © 2026 **抖音 · 歳歳念知音**，保留所有权利。
+> 本插件自 **`v1.5.0`（2026-12-27）** 起采用 **[PolyForm Strict License 1.0.0](LICENSE)**（详情见 [NOTICE.md](NOTICE.md)）：
+> - **✅ 个人免费使用**：允许个人非商业学习、研究与自己使用 ComfyUI 出图；保留完整署名与本仓库链接的前提下允许非商业教程/录屏引用。
+> - **❌ 严禁商用**：未经作者书面授权，禁止用于付费分发、付费课程、商业云端镜像底座、代跑服务或捆绑销售等任何商业用途。
+> - **❌ 严禁二次打包分发**：无论是否修改、是否收费，均禁止重新打包、改名套壳或上传至第三方整合包、网盘合集与资源站。
+> - **ℹ️ 边界说明**：配套工作流仓库（[Krea2-ComfyUI-Workflow](https://github.com/xih512750-cmd/Krea2-ComfyUI-Workflow)）**继续保持 MIT 开源**；本插件历史版本（`v1.0.0`–`v1.4.0`）仍沿用发布时的 MIT 许可，本次变更不溯及既往。
+
 > **纯在线轻量架构 · 免装额外模型 · 0 显存占用 · ComfyUI 多底模参考图工作台**：支持 **Krea 2 / MOSS-Image / NAI (NovelAI V4/V4.5) / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / 自定义底模** · 在线六维画风审查 · **可视化画面比例画布真联动** · **136 位内置双档位角色库 + 三级联动找链** · 一体化提示词工坊 · **LoRA + 提示词 + 画幅全套一键写入画布**。
 
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-%3E%3D0.3.0-blue)](https://github.com/comfyanonymous/ComfyUI)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: PolyForm Strict 1.0.0](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-red.svg)](LICENSE)
 [![Multi-Base](https://img.shields.io/badge/Base%20Models-Krea2%20%7C%20MOSS%20%7C%20NAI%20%7C%20IL%20%7C%20Flux%20%7C%20SDXL-purple)]()
 [![Pure Online](https://img.shields.io/badge/Architecture-Pure%20Online%20%7C%200%20VRAM-brightgreen)]()
 [![Deps](https://img.shields.io/badge/Extra%20Deps-requests%20only-brightgreen)]()
 
 ---
 
-## ✨ 核心特性（v1.4 纯在线多底模可视化版）
+## ✨ 核心特性（v1.5 精准视觉识别 · 多底模可视化工作台）
 
 ### 1. 纯在线轻量架构 · 免装任何额外模型 · 0 显存占用
 - **开箱即用，无需下载任何视觉模型**：全程通过在线视觉 API 识图分析，不加载额外 PyTorch 视觉网络，**扫库与识别全程 0 显存占用**，8G 显存环境零负担。
@@ -34,7 +42,7 @@
 
 ### 3. 在线六维视觉画风审查（最高准确度）
 - **主流视觉 API 即插即用**：默认推荐 **DeepSeek 官方（`deepseek-flash`，高度思考模式）**，同时内置 **Google Gemini 官方（`gemini-2.5-flash` / `pro`）**、**DSH / 第三方 OpenAI 兼容中转**、**硅基流动**、**智谱** 及自定义 OpenAI 兼容接口。
-- **六维美术拆解 + 自然配比**：将参考图与本地 16 宫格候选拼图 + 全库 `L01..LN` 清单交由视觉模型统一审查，从 **光影 · 色彩 · 笔触 · 画风 · 阴影 · 材质** 6 个维度拆解后，只挑高匹配项并给出自然实用的权重（默认 `4槽防打架`、上限不凑数不拉满）。
+- **六维美术拆解 + 高清两阶段漏斗自然配比（v1.5 准度升级）**：自动裁取参考图 **48% 高频细节局部特写**，大库（> 9 款）先经全库 `L01..LN` 语义初筛捞出 Top 9（消除封面色温干扰），再拼成 **`360×360` 高清 3×3 大图**（`1280px` 传输）与特写同屏终审；同时扫库自动挖掘 `.safetensors` `ss_tag_frequency` 纯画风训练词，并提供一键 **「✨ 补档」** 批量生成永久中文风格档案。
 - **低成本高透明**：国内主流 API 默认优先直连绕过代理卡顿，单次高度思考画风 + 角色识别约 **0.02 元人民币左右**，侧边栏实时统计单次与累计 Token 消耗。
 - **C 站 / 多平台严格同底模补货**：当本地画风库覆盖不足或暂无该底模 LoRA 时，照常输出完整六维画风拆解，并严格锁定当前底模检索 Civitai Top 5（附带预览图、触发词与直链下载）。
 
@@ -55,7 +63,7 @@
 ### 6. 可视化画面比例画布真联动 + 提示词工坊 + 免限流自动更新
 - **可视化「📐 画面比例 · 画布联动」模块**：8 大真实比例画框卡片（`2:3` / `3:4` / `9:16` / `1:1` / `4:3` / `3:2` / `16:9` / `21:9`）+ 3 档像素精度（`1K 标准` / `1.5K 精绘` / `SD1.5`）+ `⇄` 横竖互换 + **「套用原图画幅」**；**点选即真正改写画布上的 `EmptyLatentImage` / `EmptySD3LatentImage` / `EasySize` 或上游连线整数节点**，并实时显示已联动的画布节点名与宽高。
 - **一体化提示词工坊 + 快捷构图胶囊**：支持 **反推全图 / 仅反推画风（换人专用）**、**读画布**、**+触发词**、**扩写 / 融合画风 / 英译 / 精简**（5 种底模格式自动切换），并内置 `特写 / 半身 / 全身 / 俯拍 / 仰拍 / 电影广角 / 🚫 无画面文字` 快捷点选胶囊。
-- 点击 **「🚀 全套一键写入（LoRA + 提示词 + 画幅）」** 一次同步更新 `Power Lora Loader (rgthree)`（保留角色与工具滑块）+ 画布正面提示词 + 画布 Latent 分辨率宽高！
+- 点击 **「🚀 全套一键写入（LoRA + 提示词 + 画幅）」** 一次同步更新画布 LoRA 加载器（优先适配 `Krea2MultiLoraLoader` 原生防卡死 5 槽权重器，同时兼容 `Power Lora Loader (rgthree)` 与原生 `LoraLoader`，自动保留角色与工具滑块）+ 画布正面提示词 + 画布 Latent 分辨率宽高！
 - **新手引导 + 自动升级检测 + 后台重启保护**：未配置 API 时顶部常驻引导条，点击任意 AI 按钮自动弹出设置框；后台静默比对 GitHub 最新 Release（也可点击标题栏版本号手动检查）；覆盖更新后若尚未重启 ComfyUI 后台，顶部立即醒目提示重启防误操作。
 - 保留 2 个可选双栖工作流节点：`RefStyleLoRAIndexer` 与 `RefStyleLoRAMatcher`（节点 0 密钥输入）。
 
@@ -92,6 +100,12 @@ pip install -r requirements.txt
 
 ## 📋 版本升级列表（完整记录见 [CHANGELOG.md](CHANGELOG.md)）
 
+### `v1.5.0`（2026-12-27）— 识别准度三大核心升级（高清特写 · 两阶段语义漏斗 · 一键 AI 补档）· 协议切换 PolyForm Strict
+- **高清细节特写 + 3×3 高清大图终审**：自动裁取参考图 48% 高频纹理/线稿局部特写，候选拼图升级为最多 9 格 `360×360` 高清大图（`1280px` 传输），告别小图糊化。
+- **两阶段语义漏斗**：库 > 9 款自动先做全库 `L01..LN` 语义初筛捞出 Top 9（摆脱封面色温偏差），再以高清大图深度终审定权重，大库零漏选。
+- **训练词挖掘 + 一键「✨ 补档」 + 原生权重器联动**：扫库自动提取 `.safetensors` `ss_tag_frequency` 纯画风训练词；侧边栏顶部一键极速批量为无中文说明的新 LoRA / 跨底模库生成并永久缓存六维中文风格档案；画布一键写入新增优先支持 `Krea2MultiLoraLoader` 原生防卡死 5 槽权重器（同步兼容 `rgthree` 与原生 `LoraLoader`）。
+- **授权协议变更**：自 `v1.5.0` 起插件切换为 **[PolyForm Strict License 1.0.0](LICENSE)**（个人免费使用、禁止商用、禁止二次打包与再分发；历史版本 `v1.0.0`–`v1.4.0` 仍沿用 MIT，配套工作流仓库继续保持 MIT 开源）。
+
 ### `v1.4.0`（2026-12-27）— 可视化画面比例画布真联动 · 视觉交互升级 · 纯在线文档同步
 - **可视化画面比例与画布真联动**：新增 8 大真实比例画框卡片 + 3 档像素精度 + 横竖互换 + 一键套用原图画幅，真正联动改写 ComfyUI 画布的 `EmptyLatentImage` / `EmptySD3LatentImage` / `EasySize` 及上游整数连线节点；底部总控升级为 **LoRA + 提示词 + 画幅三合一写入**。
 - **视觉交互升级**：新增参考图尺寸悬浮条、顶部画幅快捷胶囊，以及提示词工坊 `特写 / 半身 / 全身 / 俯拍 / 仰拍 / 电影广角 / 🚫 无画面文字` 一键构图胶囊；全面同步清理 README 为纯在线轻量架构描述。
@@ -121,10 +135,11 @@ pip install -r requirements.txt
 
 ---
 
-## 📄 开源协议与署名
+## 📄 授权协议与署名
 
-- 本项目基于 **MIT License** 开源。
-- 原创作者：**抖音 · 歳歳念知音**（仅供学习交流，转载请注明出处）。
+- **插件本体（自 `v1.5.0` 起）**：采用 **[PolyForm Strict License 1.0.0](LICENSE)** —— 允许个人非商业免费学习与出图使用；**未经作者书面许可，严禁任何商业使用，严禁二次打包、改名套壳或再分发**（详见 [NOTICE.md](NOTICE.md)）。
+- **配套工作流与历史版本**：工作流仓库 [Krea2-ComfyUI-Workflow](https://github.com/xih512750-cmd/Krea2-ComfyUI-Workflow) 继续保持 **MIT License** 开源；本插件 `v1.0.0`–`v1.4.0` 历史版本沿用发布时的 MIT 协议，不溯及既往。
+- **原创作者与商业授权联系**：**抖音 · 歳歳念知音**（GitHub：`xih512750-cmd/ComfyUI-RefStyleLoRA`）。
 
 <!--
   EOF Provenance: e8478709cbd04b662557c67d | 5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE

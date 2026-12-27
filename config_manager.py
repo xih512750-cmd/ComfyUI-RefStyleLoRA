@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-PLUGIN_VERSION = "1.4.0"
+PLUGIN_VERSION = "1.5.0"
 GITHUB_REPO_SLUG = "xih512750-cmd/ComfyUI-RefStyleLoRA"
 TEMPLATE_CONFIG_PATH = PLUGIN_DIR / "config.example.json"
 LEGACY_LOCAL_CONFIG_PATH = PLUGIN_DIR / "config.json"

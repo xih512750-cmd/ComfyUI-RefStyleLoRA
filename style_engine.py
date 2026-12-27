@@ -689,12 +689,109 @@ def _strip_html_summary(text: str, max_len: int = 160) -> str:
     return s
 
 
+_NOISE_TRAINING_TAGS = {
+    "1girl", "1boy", "2girls", "2boys", "multiple girls", "multiple boys", "solo", "solo focus",
+    "looking at viewer", "looking away", "looking back", "looking to the side", "smile", "open mouth",
+    "closed mouth", "blush", "upper body", "portrait", "cowboy shot", "full body", "close-up",
+    "simple background", "white background", "grey background", "black background", "outdoors", "indoors",
+    "long hair", "short hair", "medium hair", "very long hair", "blonde hair", "black hair", "brown hair",
+    "white hair", "blue hair", "pink hair", "red hair", "silver hair", "grey hair", "purple hair", "green hair",
+    "blue eyes", "red eyes", "brown eyes", "green eyes", "yellow eyes", "purple eyes", "pink eyes", "grey eyes",
+    "bangs", "blunt bangs", "hair between eyes", "twintails", "ponytail", "braid", "ahoge",
+    "dress", "white dress", "black dress", "shirt", "white shirt", "skirt", "jacket", "coat", "gloves",
+    "ribbon", "bow", "hair ornament", "jewelry", "earrings", "necklace", "hat", "glasses", "thighhighs",
+    "breasts", "medium breasts", "large breasts", "small breasts", "cleavage", "bare shoulders", "navel",
+    "standing", "sitting", "lying", "holding", "hands up", "hand on hip", "arms up",
+    "sky", "cloud", "clouds", "tree", "trees", "flower", "flowers", "water", "window", "building",
+    "masterpiece", "best quality", "highres", "absurdres", "newest", "newest aesthetic", "high aesthetic",
+    "very aesthetic", "newest style", "score_9", "score_8_up", "score_7_up", "safe", "sfw", "general",
+    "nsfw", "explicit", "questionable", "sensitive", "no humans", "english text", "signature", "watermark",
+}
+
+_STYLE_TAG_PRIORITY_HINTS = (
+    "style", "art", "paint", "brush", "impasto", "watercolor", "ink", "sketch", "lineart", "line",
+    "cel", "flat", "shading", "shadow", "chiaroscuro", "light", "backlit", "rim", "bloom", "halation",
+    "glow", "bokeh", "grain", "film", "retro", "vintage", "90s", "80s", "anime", "manga", "comic",
+    "pastel", "vivid", "monochrome", "grayscale", "noir", "neon", "cyber", "gothic", "oil", "gouache",
+    "pastel", "textured", "texture", "chromatic", "lens", "soft", "sharp", "crisp", "muted", "saturated",
+    "cinematic", "dramatic", "ethereal", "dreamy", "semi-realistic", "2.5d", "3d", "cel-shaded",
+    "hatching", "crosshatching", "poster", "editorial", "illustration", "concept", "matte", "glossy",
+)
+
+
+def _extract_safetensors_style_tags(st_meta: Dict[str, Any], max_tags: int = 8) -> List[str]:
+    """
+    Mine pure rendering/style training tags from Kohya/OneTrainer/ai-toolkit
+    `__metadata__["ss_tag_frequency"]` (0 extra disk IO, 0 tokens).
+    Helps bare `.safetensors` files with cryptic filenames reveal their real aesthetic!
+    """
+    raw_tf = st_meta.get("ss_tag_frequency")
+    if not raw_tf:
+        return []
+    try:
+        tf_obj = json.loads(raw_tf) if isinstance(raw_tf, str) else raw_tf
+    except Exception:
+        return []
+    if not isinstance(tf_obj, dict):
+        return []
+
+    counts: Dict[str, int] = {}
+    for _ds_name, tag_map in tf_obj.items():
+        if not isinstance(tag_map, dict):
+            continue
+        for raw_tag, cnt in tag_map.items():
+            tag = re.sub(r"\s+", " ", str(raw_tag or "").replace("_", " ")).strip()
+            if not tag or len(tag) < 2 or len(tag) > 48:
+                continue
+            low = tag.lower()
+            if low in _NOISE_TRAINING_TAGS or low.startswith(("artist:", "character:", "copyright:")):
+                continue
+            if re.fullmatch(r"[\d\W_]+", low):
+                continue
+            try:
+                c_int = int(cnt)
+            except Exception:
+                c_int = 1
+            counts[tag] = counts.get(tag, 0) + max(c_int, 1)
+
+    if not counts:
+        return []
+
+    style_hits: List[Tuple[int, str]] = []
+    other_hits: List[Tuple[int, str]] = []
+    for tag, cnt in counts.items():
+        low = tag.lower()
+        if any(h in low for h in _STYLE_TAG_PRIORITY_HINTS):
+            style_hits.append((cnt, tag))
+        else:
+            other_hits.append((cnt, tag))
+
+    style_hits.sort(key=lambda x: -x[0])
+    other_hits.sort(key=lambda x: -x[0])
+
+    out: List[str] = []
+    seen = set()
+    for _cnt, tag in style_hits + other_hits:
+        lk = tag.lower()
+        if lk in seen:
+            continue
+        seen.add(lk)
+        out.append(tag)
+        if len(out) >= max_tags:
+            break
+    return out
+
+
+def _get_profile_notes_path(profile_name: str) -> Path:
+    safe = re.sub(r"[^\w\u4e00-\u9fff\-]+", "_", (profile_name or "default").strip()).strip("_") or "default"
+    return config_manager.get_lora_notes_dir() / f"{safe}.json"
+
+
 def _load_profile_style_notes(profile_name: str) -> Dict[str, str]:
     """Load optional external per-LoRA style notes from ComfyUI/user/.../lora_notes/<profile>.json."""
-    safe = re.sub(r"[^\w\u4e00-\u9fff\-]+", "_", (profile_name or "default").strip()).strip("_") or "default"
     notes_dir = config_manager.get_lora_notes_dir()
     out: Dict[str, str] = {}
-    for cand in (notes_dir / f"{safe}.json", notes_dir / "global.json"):
+    for cand in (_get_profile_notes_path(profile_name), notes_dir / "global.json"):
         if not cand.is_file():
             continue
         try:
@@ -706,6 +803,64 @@ def _load_profile_style_notes(profile_name: str) -> Dict[str, str]:
         except Exception:
             continue
     return out
+
+
+def save_profile_style_notes(profile_name: str, notes_patch: Dict[str, str]) -> int:
+    """
+    Persist AI-generated or user-authored Chinese style notes to
+    `ComfyUI/user/default/ComfyUI-RefStyleLoRA/lora_notes/<profile>.json`
+    AND patch the cached `index_cache/<profile>.json` immediately so the very next match uses them.
+    """
+    if not notes_patch:
+        return 0
+    notes_path = _get_profile_notes_path(profile_name)
+    notes_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing: Dict[str, str] = {}
+    if notes_path.is_file():
+        try:
+            raw = json.loads(notes_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = {str(k).strip().lower(): str(v).strip() for k, v in raw.items() if str(v).strip()}
+        except Exception:
+            existing = {}
+
+    updated_cnt = 0
+    norm_patch: Dict[str, str] = {}
+    for k, v in notes_patch.items():
+        ks = str(k or "").strip().lower()
+        vs = re.sub(r"\s+", " ", str(v or "")).strip()[:200]
+        if ks and vs:
+            existing[ks] = vs
+            norm_patch[ks] = vs
+            updated_cnt += 1
+
+    tmp_n = notes_path.with_suffix(".json.tmp")
+    tmp_n.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp_n.replace(notes_path)
+
+    # Immediately update index_cache/<profile>.json in-place
+    idx_path = get_profile_cache_path(profile_name)
+    if idx_path.is_file():
+        try:
+            meta = json.loads(idx_path.read_text(encoding="utf-8"))
+            if isinstance(meta, dict) and isinstance(meta.get("items"), list):
+                changed = False
+                for it in meta["items"]:
+                    rp = str(it.get("rel_posix") or "").lower()
+                    fn = str(it.get("filename") or "").lower()
+                    new_note = norm_patch.get(rp) or norm_patch.get(fn)
+                    if new_note:
+                        it["style_note"] = new_note
+                        it["note_source"] = "ai_note"
+                        changed = True
+                if changed:
+                    tmp_i = idx_path.with_suffix(".json.tmp")
+                    tmp_i.write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+                    tmp_i.replace(idx_path)
+        except Exception:
+            pass
+    return updated_cnt
 
 
 def _extract_sidecar_style_note(lora_path: Path) -> str:
@@ -814,13 +969,17 @@ def list_profiles() -> List[Dict[str, Any]]:
     for jp in sorted(cache_dir.glob("*.json")):
         try:
             meta = json.loads(jp.read_text(encoding="utf-8"))
+            items = meta.get("items") or []
+            noted = sum(1 for x in items if str(x.get("style_note") or "").strip() and not str(x.get("style_note") or "").startswith("训练词:"))
             out.append({
                 "profile_name": meta.get("profile_name", jp.stem),
                 "base_model": meta.get("base_model", "krea2"),
                 "base_model_label": meta.get("base_model_label", "Krea 2"),
-                "count": len(meta.get("items") or []),
-                "preview_count": sum(1 for x in (meta.get("items") or []) if x.get("has_preview")),
-                "catalog_linked_count": sum(1 for x in (meta.get("items") or []) if x.get("preview_source") == "catalog_link"),
+                "count": len(items),
+                "noted_count": noted,
+                "unnoted_count": max(0, len(items) - noted),
+                "preview_count": sum(1 for x in items if x.get("has_preview")),
+                "catalog_linked_count": sum(1 for x in items if x.get("preview_source") == "catalog_link"),
                 "lora_subfolder": meta.get("lora_subfolder", ""),
                 "exclude_subfolders": meta.get("exclude_subfolders", ""),
                 "updated_at": meta.get("updated_at", ""),
@@ -945,6 +1104,7 @@ def build_or_update_index(
         seen_fps.add(fp)
 
         triggers, display_name, civitai_url = _extract_triggers_and_display(lora_path, st_meta)
+        training_tags = _extract_safetensors_style_tags(st_meta, max_tags=8)
 
         # Merge Krea2 catalog linkage metadata ONLY when target base model is Krea 2
         if linked:
@@ -955,12 +1115,24 @@ def build_or_update_index(
             if not civitai_url and linked.get("civitai_url"):
                 civitai_url = linked["civitai_url"]
 
-        style_note = (
-            profile_notes.get(rel_posix.lower())
-            or profile_notes.get(lora_path.name.lower())
-            or _extract_sidecar_style_note(lora_path)
-            or (str(linked.get("style_note") or "") if linked else "")
-        )
+        user_or_ai_note = profile_notes.get(rel_posix.lower()) or profile_notes.get(lora_path.name.lower()) or ""
+        sidecar_note = _extract_sidecar_style_note(lora_path)
+        catalog_note = str(linked.get("style_note") or "") if linked else ""
+        if user_or_ai_note:
+            style_note = user_or_ai_note
+            note_source = "ai_note"
+        elif sidecar_note:
+            style_note = sidecar_note
+            note_source = "sidecar"
+        elif catalog_note:
+            style_note = catalog_note
+            note_source = "catalog_link"
+        elif training_tags:
+            style_note = "训练词:" + ", ".join(training_tags[:6])
+            note_source = "training_tags"
+        else:
+            style_note = ""
+            note_source = "none"
         slot = assign_slot(rel_posix, slot_rules, fallback_hint=linked_cat)
         family = extract_family_key(lora_path.name)
 
@@ -1029,7 +1201,9 @@ def build_or_update_index(
             "slot": slot,
             "family": family,
             "triggers": triggers,
+            "training_tags": training_tags,
             "style_note": style_note,
+            "note_source": note_source,
             "civitai_url": civitai_url,
             "preview_paths": preview_paths,
             "preview_source": preview_source,
@@ -1050,7 +1224,7 @@ def build_or_update_index(
             pass
 
     meta_out = {
-        "schema_version": 3,
+        "schema_version": 4,
         "profile_name": profile_name,
         "base_model": base_spec["id"],
         "base_model_label": base_spec["display_name"],
@@ -1208,7 +1382,9 @@ def prepare_local_catalog(
             "family": it.get("family") or extract_family_key(it["filename"]),
             "tone_similarity": round(t_sim, 4),
             "triggers": it.get("triggers") or [],
+            "training_tags": it.get("training_tags") or [],
             "style_note": it.get("style_note") or "",
+            "note_source": it.get("note_source") or "none",
             "civitai_url": it.get("civitai_url"),
             "preview_paths": it.get("preview_paths") or [],
             "preview_source": it.get("preview_source", "none"),
@@ -1407,14 +1583,121 @@ def render_match_preview_card(
     return _embed_invisible_lsb_watermark(canvas)
 
 
+def extract_reference_detail_crop(
+    reference_image: Image.Image,
+    crop_frac: float = 0.48,
+    target_max: int = 768,
+) -> Image.Image:
+    """
+    Extract a high-frequency texture/lineart detail crop (~48% area) from `reference_image`
+    using fast pure-NumPy Sobel/gradient energy so the VLM can clearly inspect fine lineart
+    weight, brushwork grain, halation bloom, and shading transitions without whole-image blur.
+    """
+    rgb = reference_image.convert("RGB")
+    w, h = rgb.size
+    if min(w, h) < 280:
+        return rgb
+
+    cw = max(224, int(round(w * crop_frac)))
+    ch = max(224, int(round(h * crop_frac)))
+    cw, ch = min(cw, w), min(ch, h)
+
+    # Downsample once for fast gradient-energy scoring across 5 well-placed candidate crops
+    scale = 256.0 / max(w, h)
+    sw, sh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
+    gray = np.asarray(rgb.resize((sw, sh), Image.Resampling.BILINEAR).convert("L"), dtype=np.float32)
+    gx = np.abs(np.diff(gray, axis=1, append=gray[:, -1:]))
+    gy = np.abs(np.diff(gray, axis=0, append=gray[-1:, :]))
+    energy = gx + gy
+
+    # Candidate windows: center, upper-center (portraits/faces/hair lineart), 4 quadrants
+    candidates = [
+        ((w - cw) // 2, (h - ch) // 2, 1.15),                    # center (slight focal bonus)
+        ((w - cw) // 2, int((h - ch) * 0.22), 1.18),             # upper-center (face/hair/eyes)
+        (int((w - cw) * 0.18), int((h - ch) * 0.25), 1.0),       # upper-left
+        (int((w - cw) * 0.82), int((h - ch) * 0.25), 1.0),       # upper-right
+        ((w - cw) // 2, int((h - ch) * 0.72), 0.95),             # lower-center (clothing/texture)
+    ]
+
+    best_box = ((w - cw) // 2, (h - ch) // 2, (w - cw) // 2 + cw, (h - ch) // 2 + ch)
+    best_score = -1.0
+    for x0, y0, bias in candidates:
+        x0 = max(0, min(x0, w - cw))
+        y0 = max(0, min(y0, h - ch))
+        sx0 = max(0, int(x0 * scale))
+        sy0 = max(0, int(y0 * scale))
+        sx1 = max(sx0 + 1, min(sw, int((x0 + cw) * scale)))
+        sy1 = max(sy0 + 1, min(sh, int((y0 + ch) * scale)))
+        patch = energy[sy0:sy1, sx0:sx1]
+        if patch.size == 0:
+            continue
+        # Combine mean gradient + 90th-percentile crisp edge strength so blank backgrounds lose
+        sc = (float(patch.mean()) + 0.35 * float(np.percentile(patch, 90))) * bias
+        if sc > best_score:
+            best_score = sc
+            best_box = (x0, y0, x0 + cw, y0 + ch)
+
+    crop = rgb.crop(best_box)
+    if max(crop.size) > target_max:
+        r = target_max / max(crop.size)
+        crop = crop.resize((max(1, int(crop.width * r)), max(1, int(crop.height * r))), Image.Resampling.LANCZOS)
+    return crop
+
+
+def render_hd_candidate_sheet(
+    candidates: Sequence[Dict[str, Any]],
+    max_items: int = 9,
+    tile_size: int = 360,
+    tile_prefix: str = "高清图",
+) -> Image.Image:
+    """
+    Create a crystal-clear HD visual contact sheet (up to 3x3, 360x360 per tile)
+    so the VLM sees sharp lineart, brushwork texture, lighting bloom, and grain
+    at ~380-400px per tile instead of blurry 210px 4x4 grids.
+    """
+    items = list(candidates)[:max_items]
+    if not items:
+        return Image.new("RGB", (360, 360), (20, 24, 34))
+    n = len(items)
+    cols = 1 if n == 1 else (2 if n <= 4 else 3)
+    rows = (n + cols - 1) // cols
+    tw = th = int(tile_size)
+    pad = 12
+    lbl_h = 44
+    w = pad + cols * (tw + pad)
+    h = pad + rows * (th + lbl_h + pad)
+    sheet = Image.new("RGB", (w, h), (18, 22, 32))
+    draw = ImageDraw.Draw(sheet)
+    font_main = _load_ui_font(16)
+    font_sub = _load_ui_font(13)
+
+    for idx, c in enumerate(items):
+        r, col = divmod(idx, cols)
+        x = pad + col * (tw + pad)
+        y = pad + r * (th + lbl_h + pad)
+        tile = _load_first_preview_pil(c.get("preview_paths") or [], (tw, th))
+        sheet.paste(tile, (x, y))
+        draw.rectangle([x, y, x + tw, y + th], outline=(120, 150, 210), width=2)
+        badge_txt = f"[{tile_prefix}{idx + 1}]"
+        # High-contrast corner tag inside top-left of tile for effortless VLM visual grounding
+        draw.rectangle([x + 4, y + 4, x + 4 + len(badge_txt) * 11 + 14, y + 30], fill=(14, 18, 28))
+        draw.text((x + 10, y + 7), badge_txt, fill=(125, 211, 252), font=font_main)
+        name = str(c.get("display_name") or c.get("filename") or "")[:22]
+        draw.text((x + 2, y + th + 4), f"{badge_txt} {name}", fill=(245, 248, 255), font=font_main)
+        draw.text((x + 2, y + th + 24), f"{c.get('slot_label', '')}", fill=(160, 210, 255), font=font_sub)
+    return sheet
+
+
 def render_candidate_contact_sheet(candidates: Sequence[Dict[str, Any]], max_items: int = 16) -> Image.Image:
     """Create a numbered visual contact sheet of local candidate previews for online VLM review."""
+    if len(candidates) <= 9 and max_items <= 9:
+        return render_hd_candidate_sheet(candidates, max_items=max_items, tile_size=360, tile_prefix="图")
     items = list(candidates)[:max_items]
     if not items:
         return Image.new("RGB", (256, 256), (20, 24, 34))
     cols = min(4, max(1, len(items)))
     rows = (len(items) + cols - 1) // cols
-    tw, th = (210, 210) if len(items) > 9 else (256, 256)
+    tw, th = (240, 240) if len(items) > 9 else (320, 320)
     pad = 10
     lbl_h = 38
     w = pad + cols * (tw + pad)

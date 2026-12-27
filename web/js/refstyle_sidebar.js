@@ -525,6 +525,34 @@ function isToolOrControlLora(loraName) {
   );
 }
 
+function setNodeWidgetVal(node, widget, val) {
+  if (!widget) return;
+  widget.value = val;
+  if (typeof widget.callback === "function") {
+    try {
+      widget.callback(val, app?.canvas, node, [0, 0], null);
+    } catch {
+      // ignore callback differences across frontend versions
+    }
+  }
+  widget.triggerDraw?.();
+}
+
+function resolveComboLoraPath(loraWidget, relPath) {
+  const target = String(relPath || "").trim();
+  if (!target) return target;
+  const normTarget = target.replace(/\//g, "\\").toLowerCase();
+  const vals = loraWidget?.options?.values;
+  if (Array.isArray(vals)) {
+    const matched = vals.find(
+      (v) => typeof v === "string" && v.replace(/\//g, "\\").toLowerCase() === normTarget
+    );
+    if (matched) return matched;
+    vals.push(target);
+  }
+  return target;
+}
+
 function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCharacterLora = false) {
   const graph = app?.graph;
   if (!graph || !Array.isArray(graph._nodes)) {
@@ -534,6 +562,103 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
     return { ok: false, message: "请至少勾选 1 个 LoRA。" };
   }
 
+  // 1. First-class support for Krea2MultiLoraLoader (native 5-slot anti-freeze loader)
+  const kreaMultiLoaders = graph._nodes
+    .filter((n) => n && (n.comfyClass === "Krea2MultiLoraLoader" || n.type === "Krea2MultiLoraLoader"))
+    .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
+  if (kreaMultiLoaders.length > 0) {
+    const node = kreaMultiLoaders[0];
+    if (node.mode === 4) node.mode = 0;
+    const ws = node.widgets || [];
+    let slotCount = 0;
+    while (ws.some((w) => w && w.name === `lora_${slotCount + 1}`)) {
+      slotCount++;
+    }
+    if (slotCount < 1) slotCount = 5;
+
+    const getSlotWidgets = (idx) => ({
+      onW: ws.find((w) => w && w.name === `lora_${idx}_on`),
+      loraW: ws.find((w) => w && w.name === `lora_${idx}`),
+      strW: ws.find((w) => w && w.name === `strength_${idx}`),
+    });
+
+    const normKey = (p) => String(p || "").replace(/\//g, "\\").toLowerCase();
+    const kept = [];
+    for (let i = 1; i <= slotCount; i++) {
+      const { onW, loraW, strW } = getSlotWidgets(i);
+      const curLora = String(loraW?.value || "");
+      if (!curLora || curLora === "None") continue;
+      const isOn = Boolean(onW?.value);
+      if (replaceOldStyleLoras) {
+        const keepTool = isToolOrControlLora(curLora);
+        const keepChar = isCharacterLora(curLora) && !hasNewCharacterLora;
+        if (!keepTool && !keepChar) continue;
+      } else if (!isOn) {
+        continue;
+      }
+      kept.push({
+        on: isOn,
+        lora: curLora,
+        strength: Number(strW?.value ?? 0.6),
+      });
+    }
+
+    const merged = [...kept];
+    for (const item of selectedItems) {
+      const key = normKey(item.rel_path);
+      const existing = merged.find((x) => normKey(x.lora) === key);
+      if (existing) {
+        existing.on = true;
+        existing.lora = item.rel_path;
+        existing.strength = Number(item.strength_model);
+      } else {
+        merged.push({
+          on: true,
+          lora: item.rel_path,
+          strength: Number(item.strength_model),
+        });
+      }
+    }
+
+    const finalSlots = merged.slice(0, slotCount);
+    const skippedCount = Math.max(0, merged.length - slotCount);
+    for (let i = 1; i <= slotCount; i++) {
+      const { onW, loraW, strW } = getSlotWidgets(i);
+      const slot = finalSlots[i - 1];
+      if (slot) {
+        const resolved = resolveComboLoraPath(loraW, slot.lora);
+        setNodeWidgetVal(node, onW, Boolean(slot.on));
+        setNodeWidgetVal(node, loraW, resolved);
+        setNodeWidgetVal(node, strW, Number(slot.strength));
+      } else {
+        setNodeWidgetVal(node, onW, false);
+        setNodeWidgetVal(node, loraW, "None");
+        setNodeWidgetVal(node, strW, 0.6);
+      }
+    }
+
+    node.setDirtyCanvas?.(true, true);
+    graph.setDirtyCanvas?.(true, true);
+    app?.canvas?.setDirty?.(true, true);
+    try {
+      window.dispatchEvent(new CustomEvent("krea2-catalog-stack-changed"));
+    } catch {}
+    const writtenNew = Math.min(selectedItems.length, finalSlots.length);
+    const overflowHint =
+      skippedCount > 0
+        ? `（当前原生加载器共 ${slotCount} 槽，已按优先级写入前 ${slotCount} 槽，余 ${skippedCount} 款未写入）`
+        : "";
+    return {
+      ok: true,
+      message:
+        (hasNewCharacterLora
+          ? `⚡ 已将 ${writtenNew} 款 LoRA（含角色 + 风格）写入原生权重器「${node.title || node.type}」！（已保留工具/滑块）`
+          : `⚡ 已将 ${writtenNew} 款风格 LoRA 写入原生权重器「${node.title || node.type}」！（已自动保留角色/工具 LoRA）`) +
+        overflowHint,
+    };
+  }
+
+  // 2. Power Lora Loader (rgthree)
   const powerLoaders = graph._nodes
     .filter((n) => n && typeof n.type === "string" && n.type.includes("Power Lora Loader"))
     .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
@@ -590,6 +715,10 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
     }
     node.setDirtyCanvas?.(true, true);
     graph.setDirtyCanvas?.(true, true);
+    app?.canvas?.setDirty?.(true, true);
+    try {
+      window.dispatchEvent(new CustomEvent("krea2-catalog-stack-changed"));
+    } catch {}
     return {
       ok: true,
       message: hasNewCharacterLora
@@ -598,6 +727,7 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
     };
   }
 
+  // 3. Native ComfyUI single-slot LoraLoaderModelOnly / LoraLoader
   const nativeLoaders = graph._nodes
     .filter((n) => n && (n.type === "LoraLoaderModelOnly" || n.type === "LoraLoader"))
     .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
@@ -607,15 +737,19 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
     const wName = (node.widgets || []).find((w) => w.name === "lora_name");
     const wModel = (node.widgets || []).find((w) => w.name === "strength_model");
     const wClip = (node.widgets || []).find((w) => w.name === "strength_clip");
-    if (wName) wName.value = first.rel_path;
-    if (wModel) wModel.value = Number(first.strength_model);
-    if (wClip) wClip.value = Number(first.strength_clip);
+    if (wName) setNodeWidgetVal(node, wName, resolveComboLoraPath(wName, first.rel_path));
+    if (wModel) setNodeWidgetVal(node, wModel, Number(first.strength_model));
+    if (wClip) setNodeWidgetVal(node, wClip, Number(first.strength_clip));
     if (node.mode === 4) node.mode = 0;
     node.setDirtyCanvas?.(true, true);
     graph.setDirtyCanvas?.(true, true);
+    app?.canvas?.setDirty?.(true, true);
+    try {
+      window.dispatchEvent(new CustomEvent("krea2-catalog-stack-changed"));
+    } catch {}
     const extraHint =
       selectedItems.length > 1
-        ? `（原生单槽已写入主风格；多款叠加推荐使用 Power Lora Loader）`
+        ? `（原生单槽已写入主风格；多款叠加推荐使用 Krea2MultiLoraLoader 或 Power Lora Loader）`
         : "";
     return {
       ok: true,
@@ -625,7 +759,7 @@ function applyLorasToCanvas(selectedItems, replaceOldStyleLoras = true, hasNewCh
 
   return {
     ok: false,
-    message: "未在画布中找到 LoRA 加载器（Power Lora Loader 或 LoraLoaderModelOnly）。",
+    message: "未在画布中找到 LoRA 加载器（Krea2MultiLoraLoader、Power Lora Loader 或 LoraLoaderModelOnly）。",
   };
 }
 
@@ -678,9 +812,10 @@ function writePromptToCanvas(newPrompt) {
   if (!clean) return { ok: false, message: "提示词框为空，无法写入画布。" };
   const found = findPrimaryPositivePromptWidget();
   if (!found.ok) return found;
-  found.widget.value = clean;
+  setNodeWidgetVal(found.node, found.widget, clean);
   found.node.setDirtyCanvas?.(true, true);
   found.graph.setDirtyCanvas?.(true, true);
+  app?.canvas?.setDirty?.(true, true);
   return { ok: true, message: `✍️ 已写入提示词到「${found.node.title || found.node.type}」！` };
 }
 
@@ -917,7 +1052,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.4.0";
+  const FRONTEND_VERSION = "1.5.0";
   const state = {
     imageB64: "",
     refNaturalW: 0,
@@ -976,9 +1111,10 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.4.0</span></div>
-      <div class="rsl-btn-row">
-        <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.5.0</span></div>
+      <div class="rsl-btn-row" style="gap:4px;">
+        <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
+        <button class="rsl-btn rsl-btn-sm" data-act="enrich-notes" data-role="enrich-btn" title="一键用极速视觉模型为缺少中文说明的本地 LoRA 批量生成六维风格档案（永久缓存，大幅提升新库/跨底模识别准度）">✨ 补档</button>
         <button class="rsl-btn rsl-btn-sm" data-act="settings" title="配置视觉 API 与目录">⚙️ 设置</button>
       </div>
     </div>
@@ -986,7 +1122,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.4.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>多底模隔离与新功能不会生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.5.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>两阶段高清终审与新功能不会生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -1577,15 +1713,23 @@ function renderRefStylePanel(container) {
     }
 
     const summaryEl = $('[data-role="profile-summary"]');
+    const enrichBtn = $('[data-role="enrich-btn"]');
     if (summaryEl) {
       if (isNai) {
         summaryEl.textContent = "免本地 LoRA";
+        if (enrichBtn) enrichBtn.classList.add("rsl-hidden");
       } else {
+        if (enrichBtn) enrichBtn.classList.remove("rsl-hidden");
         const profiles = state.statusData?.profiles || [];
         const manualProf = ($('[data-in="profile_name"]')?.value || "").trim();
         const targetProf = manualProf || expectedProfileForBase(bm);
         const curProf = profiles.find((p) => p.profile_name === targetProf && (!p.base_model || p.base_model === bm.id));
         summaryEl.textContent = curProf ? `${curProf.count} 款 LoRA` : "首次自动扫库";
+        if (enrichBtn) {
+          const unnoted = Number(curProf?.unnoted_count || 0);
+          enrichBtn.textContent = unnoted > 0 ? `✨ 补档(${unnoted})` : "✨ 补档";
+          enrichBtn.style.borderColor = unnoted > 0 ? "rgba(251,191,36,0.5)" : "";
+        }
       }
     }
   }
@@ -2556,6 +2700,42 @@ function renderRefStylePanel(container) {
       } finally {
         btn.disabled = false;
       }
+    } else if (act === "enrich-notes") {
+      if (state.backendOutdated) {
+        showToast("main-msg", "⚠️ 当前 ComfyUI 后台仍是旧版代码，请先彻底重启 ComfyUI 后再使用 AI 补档！", "err");
+        return;
+      }
+      const bm = getSelectedBaseModelInfo();
+      if (bm.mode === "nai_prompt") {
+        showToast("main-msg", "✨ 当前为 NAI 画师串模式，无需为本地 LoRA 生成风格档案。", "info");
+        return;
+      }
+      if (!(await ensureApiReadyOrPrompt("main-msg"))) return;
+      btn.disabled = true;
+      showToast(
+        "main-msg",
+        `✨ 正在用极速模式为「${bm.displayName}」缺少中文说明的本地风格 LoRA 批量生成六维风格档案（永久缓存）...`,
+        "info"
+      );
+      try {
+        const res = await apiPost("/refstyle/enrich_notes", {
+          profile_name: $('[data-in="profile_name"]').value.trim(),
+          base_model: bm.id,
+          custom_base_model: bm.customName,
+          overwrite_existing: false,
+        });
+        const tokStr = recordAndFormatTokens(res.token_usage);
+        if (res.ok) {
+          showToast("main-msg", `${res.report}${tokStr}`, "ok");
+          await refreshStatus();
+        } else {
+          showToast("main-msg", res.error || res.report || "AI 补档失败", "err");
+        }
+      } catch (e) {
+        showToast("main-msg", `AI 补档异常：${e}`, "err");
+      } finally {
+        btn.disabled = false;
+      }
     } else if (act === "index") {
       if (state.backendOutdated) {
         showToast("main-msg", `⚠️ 当前 ComfyUI 后台仍是旧版代码，请先彻底关闭并重启 ComfyUI 后再按底模扫库！`, "err");
@@ -2619,7 +2799,7 @@ function renderRefStylePanel(container) {
           ? `🌐 正在按「${manualQ}」直搜 ${bm.displayName} 风格 LoRA...`
           : bm.mode === "nai_prompt"
             ? "🧠 正在生成 NAI (NovelAI V4/V4.5) 专属画师串、风格标签与角色标签..."
-            : `🧠 正在执行「${bm.displayName}」在线六维画风审查与角色识别（约 10–30 秒）...`,
+            : `🧠 正在执行「${bm.displayName}」高清细节特写 + 两阶段语义漏斗终审与角色识别（约 12–30 秒）...`,
         "info"
       );
       try {
@@ -2645,7 +2825,13 @@ function renderRefStylePanel(container) {
           } else if (res.nai_recipe) {
             showToast("main-msg", `✅ NAI 画师串与标签配方已生成${tokStr}！可直接一键复制或送入提示词工坊。`, "ok");
           } else {
-            showToast("main-msg", `✅ 识别完成${tokStr}！可在下方微调权重或一键写入画布。`, "ok");
+            const rp = res.review_pipeline || {};
+            const modeTag = rp.mode === "two_stage_hd"
+              ? ` · 两阶段语义漏斗 + ${rp.hd_tiles || 0}张高清大图终审`
+              : rp.used_detail_crop
+                ? ` · 高清细节特写 + ${rp.hd_tiles || 0}张大图终审`
+                : "";
+            showToast("main-msg", `✅ 识别完成${tokStr}${modeTag}！可在下方微调权重或一键写入画布。`, "ok");
           }
           await refreshStatus();
         } else {

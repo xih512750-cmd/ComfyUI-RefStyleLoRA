@@ -172,7 +172,7 @@ class RefStyleLoRAMatcher:
             need_scan = not json_p.is_file()
             if not need_scan:
                 cached = style_engine.load_index(profile_name)
-                if int(cached.get("schema_version") or 0) < 3 or str(cached.get("base_model") or "") != base_spec["id"]:
+                if int(cached.get("schema_version") or 0) < 4 or str(cached.get("base_model") or "") != base_spec["id"]:
                     need_scan = True
             if need_scan:
                 cfg = config_manager.load_raw_config()

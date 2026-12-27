@@ -99,21 +99,38 @@ _NAI_STYLE_RECIPE_PROMPT = """你是顶级 NovelAI V4 / V4.5（NAI）画师串�
   "full_positive_recipe": "1.15::artist:rella::, 0.85::artist:ask (askzy)::, {artist:loundraw}, very aesthetic, masterpiece, no text, backlighting, soft lighting, luminous, delicate lineart"
 }"""
 
+_STAGE1_SHORTLIST_PROMPT = """你是顶级 AI 绘画美术总监与风格 LoRA 语义初筛专家。
+请观察【图1：目标参考图全图】和【图2：目标参考图局部高清笔触/线稿特写】（严格忽略角色身份、发色与服装，只看线稿粗细、笔触质感、上色技法、光影类型、阴影对比与画风气质），再通读下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】。
+
+你的任务是「宽进严选的语义海选」：
+- 从全库 `L01..L{num_catalog:02d}` 中，仅凭「笔触、线稿、画风、光影、阴影、材质」的语义匹配度，挑出**最值得进入下一步高清大图复核的最多 {shortlist_max} 款候选**（优先覆盖：主画风/画师 3–5 款 + 光影胶片 2–3 款 + 次元基底/画质增强 1–2 款）。
+- **切勿被颜色主调局限**：只要某款 LoRA 的线稿、笔触、画师气质或光影机制高度契合，就必须入选，不要因为猜测它封面色调不同而漏掉！
+- 同一 LoRA 的不同版本只选 1 个。
+
+【本地风格 LoRA 全库清单】：
+{cand_list}
+
+请只返回合法 JSON（不要输出解释文字）：
+{{
+  "style_cue": "用 30 字内高度浓缩参考图的核心线稿、笔触、光影与画风特征",
+  "shortlist": ["L01", "L05", "L12"]
+}}"""
+
 _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 配方专家。
-请像专业画师拆解参考图一样，深度观察【图1：目标参考图】{sheet_clause}以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 匹配。
+请像专业画师拆解参考图一样，深度观察【图1：目标参考图全图】、【图2：参考图局部高清笔触/线稿特写】{sheet_clause}以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 终审匹配。
 
 请严格按以下两步完成：
-第一步：**六维画风拆解**（完全忽略角色身份、性别、服装与道具，只看画面渲染本身）：
+第一步：**六维画风拆解**（完全忽略角色身份、性别、服装与道具，结合【图1 全图】与【图2 高清细节特写】只看画面渲染本身）：
   1. `lighting`（光影）：主光源、逆光/轮廓光、高光溢散/胶片晕染(halation)、极光虹彩色散、丁达尔/霓虹光效等；
   2. `color`（色彩）：色相主调、饱和度、冷暖撞色、明暗通透度与整体色调氛围；
-  3. `brushwork`（笔触）：线稿粗细锐度、平涂赛璐璐/轻厚涂/刮刀油画/水彩晕染等绘画技法；
+  3. `brushwork`（笔触）：对照【图2 特写】看清线稿粗细锐度、平涂赛璐璐/轻厚涂/刮刀油画/水彩晕染等绘画技法；
   4. `style`（风格与画风）：二次元/2.5D/复古漫画/商业插画流派，以及最接近的知名画师审美特征；
   5. `shadows`（阴影）：硬边赛璐璐阴影/柔和过渡/强明暗对照(chiaroscuro)、暗部冷暖与层次深度；
-  6. `texture`（材质与质感）：湿润水光、金属玻璃折射、复古胶片颗粒、画质精修完成度。
+  6. `texture`（材质与质感）：对照【图2 特写】观察湿润水光、金属玻璃折射、复古胶片颗粒、画质精修完成度。
 
-第二步：**按六维拆解逐项匹配本地 LoRA（推荐适合就行，不凑数、不拉满）**：
-  - **警惕单张封面图误导**：许多画师/光影 LoRA 的封面图只展示单一题材（例如极光旧梦封面可能是复古车厢、Film Bloom 封面可能是暗调茶室、96yottea 封面可能是淡彩速写），务必结合「LoRA 名称、真实效果说明与预览图」综合对照上面 6 个维度判断！
-  - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**）。
+第二步：**高清复核 + 全库逐项终审（推荐适合就行，不凑数、不拉满）**：
+  - **高清大图核验与防封面偏见并重**：重点对照标有 `[高清图x]` 的候选预览细节（线稿、笔触、光晕）剔除画风其实不搭的假候选；同时牢记许多画师/光影 LoRA 的封面图只展示单一题材（例如极光旧梦封面可能是复古车厢、Film Bloom 封面可能是暗调茶室），务必结合「LoRA 名称、效果说明、训练词与高清预览图」综合对照上面 6 个维度判断！
+  - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**；未标 `[高清图x]` 但名称/说明极契合的也可入选）。
   - {slot_instruction}
   - `base_medium`（次元基底）始终最多选 1 款；**若所选画师 LoRA 本身已能确立二次元/插画画风，则不要额外硬塞通用基底 LoRA**。
   - `enhancer_fx`（画质/材质增强）最多选 1～2 款，切勿堆砌增强器而忽略真正对应的 `lighting_film`（光影/胶片/阴影）层。
@@ -142,6 +159,39 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
   "broad_tags": ["term1", "term2"],
   "specific_terms": ["term3", "term4"],
   "style_prompt": "concise English pure style tags"
+}}"""
+
+_AUTO_NOTE_VISUAL_PROMPT = """你是专业 AI 绘画 LoRA 风格档案整理师。
+请仔细观察这张高清 LoRA 预览拼图（每格左上角标有 `[N1]..[N{count}]`）以及下方对应的名称/槽位/触发词/训练词清单，为每一款 LoRA 写一句**极其凝练精准的中文画风效果档案（30–65字）**。
+
+铁律：
+- **严格剥离画面内容**（不要写图中女孩穿什么衣服、什么发色、站在哪），**只写画风本身**：
+  ① 线稿与笔触（细锐线/粗线/无边厚涂/水彩/油画刮刀/赛璐璐平涂）；
+  ② 光影与阴影（柔光晕染/强烈明暗对比/逆光星芒/霓虹/复古胶片颗粒）；
+  ③ 色调与质感（低饱和莫兰迪/高饱和通透/暗调冷蓝/暖金复古）及适用方向。
+
+【本批待建档 LoRA 清单】：
+{batch_list}
+
+请只返回合法 JSON（key 必须严格为 N1..N{count}）：
+{{
+  "notes": {{
+    "N1": "一句话精准画风档案（30-65字，只写画风/线稿/光影/色调/质感）"
+  }}
+}}"""
+
+_AUTO_NOTE_TEXT_PROMPT = """你是专业 AI 绘画 LoRA 风格档案整理师。
+以下是一批没有预览图的本地风格 LoRA（包含文件名、目录槽位、触发词与 `.safetensors` 内部提取的训练高频词）。
+请结合你对常见二次元画师/画风术语的理解，为每一款写出简明准确的中文画风效果档案（20–55字，说明画风流派/笔触/光影倾向；不确定时保守提炼文件名与训练词含义，切勿胡编）。
+
+【无封面 LoRA 清单】：
+{batch_list}
+
+请只返回合法 JSON（key 必须严格为 T1..T{count}）：
+{{
+  "notes": {{
+    "T1": "一句话精准中文画风档案"
+  }}
 }}"""
 
 
@@ -271,6 +321,8 @@ def call_vlm_with_images(
     timeout: int = 120,
     override_config: Optional[Dict[str, Any]] = None,
     thinking_mode: Optional[str] = None,
+    image_max_side: Optional[int] = None,
+    image_quality: int = 86,
 ) -> str:
     pid, pcfg, full_cfg = config_manager.get_active_provider_config(provider_override)
     if override_config and isinstance(override_config, dict):
@@ -347,7 +399,8 @@ def call_vlm_with_images(
         assert last_exc is not None
         raise last_exc
 
-    b64_images = [_pil_to_jpeg_b64(im, max_side=1024 if len(images) > 1 else 896) for im in images]
+    eff_max_side = int(image_max_side) if image_max_side else (1280 if len(images) > 1 else 960)
+    b64_images = [_pil_to_jpeg_b64(im, max_side=eff_max_side, quality=image_quality) for im in images]
 
     if protocol == "ollama":
         url = api_base if api_base.endswith("/api/chat") else f"{api_base}/api/chat"
@@ -652,6 +705,210 @@ def build_platform_search_links(
     return links
 
 
+def _format_catalog_lines(
+    catalog: Sequence[Dict[str, Any]],
+    tile_by_idx: Optional[Dict[int, int]] = None,
+    tile_prefix: str = "高清图",
+) -> List[str]:
+    lines: List[str] = []
+    tmap = tile_by_idx or {}
+    for cid, c in enumerate(catalog, 1):
+        code = f"L{cid:02d}"
+        tile_tag = f" [{tile_prefix}{tmap[c['index']]}]" if c["index"] in tmap else ""
+        trigs = ", ".join((c.get("triggers") or [])[:3])
+        trig_part = f" | 触发词:{trigs}" if trigs else ""
+        note = str(c.get("style_note") or "").strip()
+        note_part = f" | 效果:{note}" if note else ""
+        train_tags = [t for t in (c.get("training_tags") or [])[:5] if t and t.lower() not in note.lower()]
+        train_part = f" | 训练词:{', '.join(train_tags)}" if (train_tags and not note) else ""
+        lines.append(
+            f"{code} [{c['slot']}/{c['slot_label']}]{tile_tag} {c['display_name']}{trig_part}{note_part}{train_part}"
+        )
+    return lines
+
+
+def auto_generate_style_notes_vlm(
+    profile_name: str = "default_style",
+    base_model: str = "krea2",
+    custom_base_model: str = "",
+    overwrite_existing: bool = False,
+    provider_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Batch-generate concise Chinese 6-dim style descriptions for local style LoRAs lacking notes:
+      - Previewed LoRAs: 9 per HD 3x3 contact sheet, thinking_mode="disabled" (ultra-fast & cheap!)
+      - Bare LoRAs without previews: 20 per text-only call using filename + triggers + `ss_tag_frequency`
+    Persists permanently to `ComfyUI/user/.../lora_notes/<profile>.json` and patches `index_cache/<profile>.json`.
+    """
+    t0 = time.perf_counter()
+    cfg = config_manager.load_raw_config()
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    if base_spec.get("mode") == "nai_prompt":
+        return {
+            "ok": True,
+            "profile_name": profile_name,
+            "generated": 0,
+            "skipped": 0,
+            "total": 0,
+            "elapsed_sec": 0.0,
+            "report": "✨ 当前为 NAI (NovelAI) 画师串模式，无需为本地 LoRA 生成风格档案。",
+        }
+
+    # Ensure index exists & up-to-date
+    idx_p = style_engine.get_profile_cache_path(profile_name)
+    if not idx_p.is_file():
+        style_engine.build_or_update_index(
+            profile_name=profile_name,
+            lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
+            exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
+            force_rebuild=False,
+            base_model=base_model,
+            custom_base_model=custom_base_model,
+        )
+
+    meta = style_engine.load_index(profile_name)
+    items: List[Dict[str, Any]] = meta.get("items") or []
+    if not items:
+        return {
+            "ok": True,
+            "profile_name": profile_name,
+            "generated": 0,
+            "skipped": 0,
+            "total": 0,
+            "elapsed_sec": round(time.perf_counter() - t0, 2),
+            "report": f"当前底模「{base_spec['display_name']}」档案（{profile_name}）暂无本地风格 LoRA，无需补档。",
+        }
+
+    targets_vis: List[Dict[str, Any]] = []
+    targets_txt: List[Dict[str, Any]] = []
+    skipped = 0
+
+    for it in items:
+        note = str(it.get("style_note") or "").strip()
+        is_rich = bool(note) and not note.startswith("训练词:") and len(note) >= 10
+        if is_rich and not overwrite_existing:
+            skipped += 1
+            continue
+        if it.get("has_preview") and any(
+            p and not str(p).startswith("<") and style_engine.Path(p).is_file()
+            for p in (it.get("preview_paths") or [])
+        ):
+            targets_vis.append(it)
+        else:
+            targets_txt.append(it)
+
+    if not targets_vis and not targets_txt:
+        return {
+            "ok": True,
+            "profile_name": profile_name,
+            "generated": 0,
+            "skipped": skipped,
+            "total": len(items),
+            "elapsed_sec": round(time.perf_counter() - t0, 2),
+            "report": f"✅ 档案「{profile_name}」全部 {len(items)} 款风格 LoRA 均已有完整中文画风档案，无需重复生成！",
+        }
+
+    notes_patch: Dict[str, str] = {}
+    errors: List[str] = []
+
+    # 1) Visual batches (9 per HD 3x3 sheet, disabled thinking -> ~2-4s/batch)
+    for start in range(0, len(targets_vis), 9):
+        batch = targets_vis[start:start + 9]
+        sheet = style_engine.render_hd_candidate_sheet(batch, max_items=9, tile_size=360, tile_prefix="N")
+        blines: List[str] = []
+        for idx, it in enumerate(batch, 1):
+            trigs = ", ".join((it.get("triggers") or [])[:3])
+            ttags = ", ".join((it.get("training_tags") or [])[:5])
+            extra = " | ".join(x for x in (f"触发词:{trigs}" if trigs else "", f"训练词:{ttags}" if ttags else "") if x)
+            blines.append(
+                f"N{idx} [{config_manager.SLOT_LABELS_ZH.get(it.get('slot', 'general'), it.get('slot', ''))}] "
+                f"{it.get('display_name') or it.get('filename')}" + (f" | {extra}" if extra else "")
+            )
+        prompt = _AUTO_NOTE_VISUAL_PROMPT.format(count=len(batch), batch_list="\n".join(blines))
+        try:
+            raw = call_vlm_with_images(
+                prompt,
+                [sheet],
+                provider_override=provider_override,
+                max_tokens=2048,
+                timeout=90,
+                thinking_mode="disabled",
+                image_max_side=1280,
+                image_quality=86,
+            )
+            parsed = _extract_json_from_text(raw)
+            nmap = parsed.get("notes") if isinstance(parsed.get("notes"), dict) else parsed
+            if isinstance(nmap, dict):
+                for idx, it in enumerate(batch, 1):
+                    val = str(nmap.get(f"N{idx}") or nmap.get(str(idx)) or "").strip()
+                    if val:
+                        notes_patch[str(it.get("rel_posix") or it.get("filename")).lower()] = val
+        except Exception as e:
+            errors.append(_sanitize_error_msg(str(e)))
+
+    # 2) Bare text-only batches (up to 20 per call)
+    for start in range(0, len(targets_txt), 20):
+        batch = targets_txt[start:start + 20]
+        blines = []
+        for idx, it in enumerate(batch, 1):
+            trigs = ", ".join((it.get("triggers") or [])[:4])
+            ttags = ", ".join((it.get("training_tags") or [])[:6])
+            extra = " | ".join(x for x in (f"触发词:{trigs}" if trigs else "", f"训练词:{ttags}" if ttags else "") if x)
+            blines.append(
+                f"T{idx} [{config_manager.SLOT_LABELS_ZH.get(it.get('slot', 'general'), it.get('slot', ''))}] "
+                f"{it.get('display_name') or it.get('filename')} ({it.get('filename')})" + (f" | {extra}" if extra else "")
+            )
+        prompt = _AUTO_NOTE_TEXT_PROMPT.format(count=len(batch), batch_list="\n".join(blines))
+        try:
+            raw = call_vlm_with_images(
+                prompt,
+                [],
+                provider_override=provider_override,
+                max_tokens=2048,
+                timeout=90,
+                thinking_mode="disabled",
+            )
+            parsed = _extract_json_from_text(raw)
+            nmap = parsed.get("notes") if isinstance(parsed.get("notes"), dict) else parsed
+            if isinstance(nmap, dict):
+                for idx, it in enumerate(batch, 1):
+                    val = str(nmap.get(f"T{idx}") or nmap.get(str(idx)) or "").strip()
+                    if val:
+                        notes_patch[str(it.get("rel_posix") or it.get("filename")).lower()] = val
+        except Exception as e:
+            errors.append(_sanitize_error_msg(str(e)))
+
+    saved_cnt = style_engine.save_profile_style_notes(profile_name, notes_patch)
+    elapsed = round(time.perf_counter() - t0, 2)
+    if saved_cnt == 0 and errors:
+        return {
+            "ok": False,
+            "profile_name": profile_name,
+            "generated": 0,
+            "skipped": skipped,
+            "total": len(items),
+            "elapsed_sec": elapsed,
+            "error": errors[0],
+            "report": f"❌ AI 自动补档失败：{errors[0]}",
+        }
+
+    rep = (
+        f"✨ 【AI 风格档案补全完成】档案：{profile_name}（耗时 {elapsed}s）\n"
+        f"本次新生成并永久缓存：{saved_cnt} 款｜已有跳过：{skipped} 款｜档案总计：{len(items)} 款"
+    )
+    if errors:
+        rep += f"\n⚠️ 部分批次异常：{errors[0]}"
+    return {
+        "ok": True,
+        "profile_name": profile_name,
+        "generated": saved_cnt,
+        "skipped": skipped,
+        "total": len(items),
+        "elapsed_sec": elapsed,
+        "report": rep,
+    }
+
+
 def hybrid_rerank_local_with_vlm(
     reference_image: Image.Image,
     local_result: Dict[str, Any],
@@ -665,12 +922,21 @@ def hybrid_rerank_local_with_vlm(
     provider_override: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Send Reference Image + Local Stratified Top-16 Contact Sheet (if previews exist)
-    + Full Local Catalog (`L01..LN`) to VLM for 6-dimension visual review & natural weights.
-    Returns (updated_local_result, vlm_meta_dict).
+    High-Accuracy Online Visual Style Review (v1.5.0):
+      - Always extracts a 48% high-frequency texture/lineart detail crop from `reference_image`.
+      - Two-Stage Semantic Funnel (when previewed catalog > 9):
+          * Stage 1 (Fast Semantic Shortlist, thinking_mode="disabled"):
+            Sends [Reference Full, Reference Detail Crop] + complete `L01..LN` catalog
+            (including Chinese notes & mined `ss_tag_frequency` training tags) to shortlist
+            Top 9 candidates purely by brushwork/lineart/lighting/style semantics (immune to cover color bias!).
+          * Stage 2 (HD 3x3 Final Review, user's configured thinking_mode):
+            Renders ONLY those <=9 finalists at razor-sharp 360x360 per tile (`max_side=1280`),
+            sending [Reference Full, Reference Detail Crop, HD 3x3 Sheet] + full `L01..LN` catalog
+            for crystal-clear verification & natural weight calibration!
+      - Single-Stage HD Review (when previewed catalog <= 9):
+          All previewed LoRAs already fit in 1 crisp HD 3x3 sheet -> direct 1-pass review!
     """
-    cands_sheet = [c for c in (local_result.get("top_candidates") or []) if c.get("has_preview")][:16]
-    catalog = list(local_result.get("catalog_items") or cands_sheet)
+    catalog = list(local_result.get("catalog_items") or local_result.get("top_candidates") or [])
     if not catalog:
         kw_info = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
         kw_info["local_coverage"] = 0
@@ -682,35 +948,89 @@ def hybrid_rerank_local_with_vlm(
             updated_empty["trigger_prompt"] = kw_info["style_prompt"]
         return updated_empty, kw_info
 
-    images_to_send: List[Image.Image] = [reference_image]
-    tile_by_idx: Dict[int, int] = {}
-    if cands_sheet:
-        sheet = style_engine.render_candidate_contact_sheet(cands_sheet, max_items=16)
-        images_to_send.append(sheet)
-        tile_by_idx = {c["index"]: ti for ti, c in enumerate(cands_sheet, 1)}
+    ref_detail = style_engine.extract_reference_detail_crop(reference_image, crop_frac=0.48, target_max=768)
+    previewed_all = [c for c in catalog if c.get("has_preview")]
+    fallback_top9 = [c for c in (local_result.get("top_candidates") or previewed_all) if c.get("has_preview")][:9]
 
-    cand_lines: List[str] = []
-    for cid, c in enumerate(catalog, 1):
-        code = f"L{cid:02d}"
-        tile_tag = f" [图{tile_by_idx[c['index']]}]" if c["index"] in tile_by_idx else ""
-        trigs = ", ".join((c.get("triggers") or [])[:3])
-        trig_part = f" | 触发词:{trigs}" if trigs else ""
-        note = str(c.get("style_note") or "").strip()
-        note_part = f" | 效果:{note}" if note else ""
-        cand_lines.append(
-            f"{code} [{c['slot']}/{c['slot_label']}]{tile_tag} {c['display_name']}{trig_part}{note_part}"
+    hd_candidates: List[Dict[str, Any]] = []
+    stage1_cue = ""
+    pipeline_mode = "single_stage_hd"
+
+    # --- Stage 1: Fast Full-Catalog Semantic Shortlist (breaks 16-tile tone-sorting blind spot!) ---
+    if len(previewed_all) > 9:
+        try:
+            s1_lines = _format_catalog_lines(catalog)
+            s1_prompt = _STAGE1_SHORTLIST_PROMPT.format(
+                num_catalog=len(catalog),
+                shortlist_max=9,
+                cand_list="\n".join(s1_lines),
+            )
+            s1_raw = call_vlm_with_images(
+                s1_prompt,
+                [reference_image, ref_detail],
+                provider_override=provider_override,
+                max_tokens=1024,
+                timeout=60,
+                thinking_mode="disabled",
+                image_max_side=960,
+                image_quality=85,
+            )
+            s1_parsed = _extract_json_from_text(s1_raw)
+            stage1_cue = str(s1_parsed.get("style_cue") or "").strip()
+            raw_ids = s1_parsed.get("shortlist") or []
+            picked_indices = set()
+            for rid in raw_ids:
+                m_num = re.search(r"\d+", str(rid))
+                if not m_num:
+                    continue
+                one_based = int(m_num.group(0))
+                if 1 <= one_based <= len(catalog):
+                    c_item = catalog[one_based - 1]
+                    if c_item.get("has_preview") and c_item["index"] not in picked_indices:
+                        picked_indices.add(c_item["index"])
+                        hd_candidates.append(c_item)
+                        if len(hd_candidates) >= 9:
+                            break
+            # Top up to 9 with diverse backups if semantic shortlist had bare/fewer than 6 previewed items
+            if len(hd_candidates) < 6:
+                for b_item in fallback_top9:
+                    if b_item["index"] not in picked_indices:
+                        picked_indices.add(b_item["index"])
+                        hd_candidates.append(b_item)
+                        if len(hd_candidates) >= 9:
+                            break
+            if hd_candidates:
+                pipeline_mode = "two_stage_hd"
+        except Exception:
+            hd_candidates = []
+
+    if not hd_candidates:
+        hd_candidates = previewed_all[:9] if len(previewed_all) <= 9 else fallback_top9
+
+    # --- Stage 2: HD 3x3 Visual Final Review (360x360 tiles + detail crop + full catalog) ---
+    images_to_send: List[Image.Image] = [reference_image, ref_detail]
+    tile_by_idx: Dict[int, int] = {}
+    if hd_candidates:
+        hd_sheet = style_engine.render_hd_candidate_sheet(
+            hd_candidates, max_items=9, tile_size=360, tile_prefix="高清图"
         )
+        images_to_send.append(hd_sheet)
+        tile_by_idx = {c["index"]: ti for ti, c in enumerate(hd_candidates, 1)}
+
+    cand_lines = _format_catalog_lines(catalog, tile_by_idx=tile_by_idx, tile_prefix="高清图")
 
     slot_inst = (
         "严格 4 槽防打架模式：`base_medium`、`artist_style`、`lighting_film`、`enhancer_fx` 每个槽位最多只选 1 款，请全面检查是否需要搭配 `lighting_film` 光影层与 `enhancer_fx` 增强层。"
         if slot_exclusive
         else "自由混搭模式：允许叠加 2 款互补画师（`artist_style`）或 2 款互补光影/胶片（`lighting_film`），权重均衡分配（如 0.20–0.55），以还原多 LoRA 复合画风。"
     )
-    sheet_clause = (
-        f"，并结合【图2：部分候选 LoRA 预览图（标注 [图1]..[图{len(cands_sheet)}]）】"
-        if cands_sheet
-        else "（当前本地均为无封面裸文件，请结合清单中的文件名、触发词与效果说明综合判断）"
-    )
+    if hd_candidates:
+        sheet_clause = f"、【图3：语义初筛 Top {len(hd_candidates)} 候选 LoRA 高清大图拼图（标注 [高清图1]..[高清图{len(hd_candidates)}]）】"
+        if stage1_cue:
+            sheet_clause += f"（初筛画风线索：{stage1_cue}）"
+    else:
+        sheet_clause = "（当前本地均为无封面裸文件，请结合清单中的文件名、触发词、效果说明与训练词综合判断）"
+
     prompt = _HYBRID_RERANK_PROMPT.format(
         max_loras=max_loras,
         sheet_clause=sheet_clause,
@@ -727,6 +1047,8 @@ def hybrid_rerank_local_with_vlm(
         provider_override=provider_override,
         max_tokens=8192,
         timeout=120,
+        image_max_side=1280,
+        image_quality=88,
     )
     parsed = _extract_json_from_text(raw)
 
@@ -813,6 +1135,12 @@ def hybrid_rerank_local_with_vlm(
     updated = dict(local_result)
     updated["local_coverage"] = coverage
     updated["fit_score"] = round(coverage / 100.0, 3)
+    updated["review_pipeline"] = {
+        "mode": pipeline_mode,
+        "hd_tiles": len(hd_candidates),
+        "catalog_total": len(catalog),
+        "used_detail_crop": True,
+    }
     if style_analysis:
         updated["style_analysis"] = style_analysis
     if new_matches:

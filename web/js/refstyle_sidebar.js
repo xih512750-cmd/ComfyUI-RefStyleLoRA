@@ -453,6 +453,90 @@ function injectStyles() {
       color: #e0f2fe;
       font-weight: 600;
     }
+    .rsl-mini-drop-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .rsl-mini-drop {
+      position: relative;
+      border: 1.5px dashed #334155;
+      border-radius: 7px;
+      background: #0d121d;
+      min-height: 82px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 6px;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      overflow: hidden;
+    }
+    .rsl-mini-drop:hover, .rsl-mini-drop.dragover {
+      border-color: #818cf8;
+      background: #141c2f;
+    }
+    .rsl-mini-drop img {
+      max-width: 100%;
+      max-height: 92px;
+      border-radius: 5px;
+      object-fit: contain;
+    }
+    .rsl-mini-clear {
+      position: absolute;
+      top: 3px;
+      right: 3px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid #475569;
+      color: #f8fafc;
+      border-radius: 4px;
+      font-size: 10px;
+      line-height: 1;
+      padding: 2px 5px;
+      cursor: pointer;
+    }
+    .rsl-mini-clear:hover { background: #7f1d1d; border-color: #ef4444; }
+    .rsl-diff-row {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+      font-size: 11px;
+      line-height: 1.4;
+      color: #cbd5e1;
+      background: #0e1422;
+      border: 1px solid #223047;
+      border-radius: 6px;
+      padding: 4px 7px;
+    }
+    .rsl-diff-tag {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 1px 6px;
+      border-radius: 999px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .rsl-diff-ok { background: rgba(16, 185, 129, 0.18); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.4); }
+    .rsl-diff-warn { background: rgba(245, 158, 11, 0.18); color: #fde68a; border: 1px solid rgba(251, 191, 36, 0.4); }
+    .rsl-diff-err { background: rgba(239, 68, 68, 0.18); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.4); }
+    .rsl-adj-item {
+      font-size: 11px;
+      line-height: 1.4;
+      background: #0e1524;
+      border: 1px solid #263654;
+      border-radius: 6px;
+      padding: 5px 7px;
+      color: #cbd5e1;
+    }
+    .rsl-btn-install {
+      background: rgba(6, 95, 70, 0.42);
+      border-color: rgba(52, 211, 153, 0.55);
+      color: #6ee7b7;
+      font-weight: 600;
+    }
+    .rsl-btn-install:hover { background: rgba(6, 95, 70, 0.72); color: #ecfdf5; }
     .rsl-hidden { display: none !important; }
   `;
   document.head.appendChild(st);
@@ -1043,6 +1127,156 @@ function applyResolutionToCanvas(width, height) {
   };
 }
 
+function lockCanvasSeed(preferredSeed = null) {
+  const graph = app?.graph;
+  if (!graph || !Array.isArray(graph._nodes)) {
+    return { ok: false, lockedCount: 0, message: "未检测到当前画布。" };
+  }
+  const hasPref = preferredSeed !== null && preferredSeed !== undefined && Number.isFinite(Number(preferredSeed)) && Number(preferredSeed) >= 0;
+  const prefInt = hasPref ? Math.floor(Number(preferredSeed)) : null;
+  let lockedCount = 0;
+  let usedSeed = prefInt;
+
+  for (const n of graph._nodes) {
+    if (!n || n.mode === 2 || n.mode === 4 || !Array.isArray(n.widgets)) continue;
+    const nt = String(n.type || "");
+    const ntLow = nt.toLowerCase();
+    const isSeedNode =
+      nt === "Seed (rgthree)" ||
+      ntLow.includes("sampler") ||
+      ntLow.includes("randomnoise") ||
+      ntLow.includes("seed");
+    if (!isSeedNode) continue;
+
+    const seedW = n.widgets.find((w) => w && (w.name === "seed" || w.name === "noise_seed"));
+    const ctrlW = n.widgets.find((w) => w && w.name === "control_after_generate");
+    if (!seedW && !ctrlW) continue;
+
+    let touched = false;
+    if (seedW) {
+      const curVal = Number(seedW.value);
+      if (prefInt !== null) {
+        setNodeWidgetVal(n, seedW, prefInt);
+        usedSeed = prefInt;
+        touched = true;
+      } else if (!Number.isFinite(curVal) || curVal < 0) {
+        const fixedSeed = Math.floor(Math.random() * 900000000000) + 100000;
+        setNodeWidgetVal(n, seedW, fixedSeed);
+        usedSeed = fixedSeed;
+        touched = true;
+      } else if (usedSeed === null) {
+        usedSeed = Math.floor(curVal);
+      }
+    }
+    if (ctrlW) {
+      setNodeWidgetVal(n, ctrlW, "fixed");
+      touched = true;
+    }
+    if (touched) {
+      n.setDirtyCanvas?.(true, true);
+      lockedCount++;
+    }
+  }
+
+  if (lockedCount > 0) {
+    graph.setDirtyCanvas?.(true, true);
+    app?.canvas?.setDirty?.(true, true);
+    return {
+      ok: true,
+      lockedCount,
+      seedUsed: usedSeed,
+      message: `🔒 已锁定画布随机种子${usedSeed !== null ? ` (${usedSeed})` : ""}（共 ${lockedCount} 个节点）`,
+    };
+  }
+  return { ok: false, lockedCount: 0, message: "当前画布未检测到可锁定的 Seed / KSampler 节点。" };
+}
+
+function _extractSeedFromHistoryPrompt(promptGraph) {
+  if (!promptGraph || typeof promptGraph !== "object") return null;
+  for (const node of Object.values(promptGraph)) {
+    if (!node || typeof node !== "object") continue;
+    const ct = String(node.class_type || "").toLowerCase();
+    const inp = node.inputs || {};
+    if (ct.includes("seed") || ct.includes("sampler") || ct.includes("randomnoise")) {
+      const cand = inp.seed ?? inp.noise_seed;
+      if (typeof cand === "number" && Number.isFinite(cand) && cand >= 0) {
+        return Math.floor(cand);
+      }
+    }
+  }
+  return null;
+}
+
+async function _blobUrlToDataUrl(url) {
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  const blob = await r.blob();
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ""));
+    reader.onerror = () => reject(new Error("图像读取失败"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function grabLatestComfyOutput() {
+  try {
+    const hist = await apiGet("/history?max_items=8");
+    const entries = Object.values(hist || {}).filter((e) => e && typeof e === "object" && e.outputs);
+    entries.sort((a, b) => Number(b.prompt?.[0] || 0) - Number(a.prompt?.[0] || 0));
+    for (const entry of entries) {
+      const outs = entry.outputs || {};
+      const imgs = [];
+      for (const nodeOut of Object.values(outs)) {
+        if (!nodeOut || !Array.isArray(nodeOut.images)) continue;
+        for (const im of nodeOut.images) {
+          if (im && im.filename) imgs.push(im);
+        }
+      }
+      if (!imgs.length) continue;
+      // Prefer saved output image over temp preview within the latest execution
+      const picked = imgs.find((x) => x.type === "output") || imgs[imgs.length - 1];
+      const viewUrl = buildApiUrl(
+        `/view?filename=${encodeURIComponent(picked.filename)}&subfolder=${encodeURIComponent(picked.subfolder || "")}&type=${encodeURIComponent(picked.type || "output")}`
+      );
+      const dataUrl = await _blobUrlToDataUrl(viewUrl);
+      const seed = _extractSeedFromHistoryPrompt(entry.prompt?.[2]);
+      return {
+        ok: true,
+        imageB64: dataUrl,
+        filename: picked.filename,
+        seed,
+        message: `📸 已自动抓取最新成图：${picked.filename}${seed !== null ? ` (Seed: ${seed})` : ""}`,
+      };
+    }
+  } catch {}
+
+  // Fallback: inspect live graph PreviewImage / SaveImage / Image Comparer nodes
+  try {
+    const nodes = app?.graph?._nodes || [];
+    for (let i = nodes.length - 1; i >= 0; i--) {
+      const n = nodes[i];
+      if (!n || !Array.isArray(n.imgs) || !n.imgs.length) continue;
+      const imgEl = n.imgs[n.imgs.length - 1];
+      if (imgEl && imgEl.src) {
+        const dataUrl = await _blobUrlToDataUrl(imgEl.src);
+        return {
+          ok: true,
+          imageB64: dataUrl,
+          filename: n.title || n.type || "画布预览图",
+          seed: null,
+          message: `📸 已从画布节点「${n.title || n.type}」抓取最新预览图！`,
+        };
+      }
+    }
+  } catch {}
+
+  return {
+    ok: false,
+    message: "暂未在 ComfyUI 历史记录中找到刚生成的成图（请先点运行出图，或直接把成图拖入下方框中）。",
+  };
+}
+
 function renderRefStylePanel(container) {
   injectStyles();
   container.innerHTML = "";
@@ -1052,11 +1286,21 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.5.0";
+  const FRONTEND_VERSION = "1.6.0";
   const state = {
     imageB64: "",
     refNaturalW: 0,
     refNaturalH: 0,
+    dirCompB64: "",
+    dirCompW: 0,
+    dirCompH: 0,
+    dirCharB64: "",
+    lastDirectorAspect: null,
+    refineGenB64: "",
+    refineGenSeed: null,
+    lastRefineResult: null,
+    civitaiInstallItems: {},
+    activePasteTarget: "ref_a",
     arTier: "1k",
     arId: "2:3",
     arWidth: 832,
@@ -1111,7 +1355,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.5.0</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.6.0</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
         <button class="rsl-btn rsl-btn-sm" data-act="enrich-notes" data-role="enrich-btn" title="一键用极速视觉模型为缺少中文说明的本地 LoRA 批量生成六维风格档案（永久缓存，大幅提升新库/跨底模识别准度）">✨ 补档</button>
@@ -1122,7 +1366,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.5.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>两阶段高清终审与新功能不会生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.6.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>C 站一键安装、成图自动精修与多图导演台不会生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -1317,6 +1561,44 @@ function renderRefStylePanel(container) {
       </details>
 
       <button class="rsl-btn rsl-btn-primary" data-act="match" data-role="match-btn">✨ 开始识别画风与角色</button>
+
+      <!-- Collapsible Multi-Image Decoupled Director Studio (Zero Clutter When Closed) -->
+      <details class="rsl-details" data-role="director-details" style="margin-top:2px;">
+        <summary style="color:#c4b5fd; font-weight:600;">🎭 多图解耦导演台（图 A 画风 + 图 B 构图动作 + 图 C 角色）</summary>
+        <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
+          <div style="font-size:11px; color:#94a3b8; line-height:1.4;">
+            上方主图固定作 <b>🎨 图 A（只抽画风/光影）</b>；下方可按需放入 <b>图 B（只抽构图姿态）</b> 与 <b>图 C（只抽角色外观）</b>，跨图混搭原创不串戏：
+          </div>
+          <div class="rsl-mini-drop-grid">
+            <div class="rsl-mini-drop" data-role="dir-b-drop" tabindex="0" title="点击、拖入或选中后 Ctrl+V 粘贴构图/姿态参考图">
+              <input type="file" accept="image/*" data-role="dir-b-input" class="rsl-hidden" />
+              <div data-role="dir-b-hint" style="font-size:11px; color:#94a3b8;">
+                <b style="color:#93c5fd;">🎬 图 B · 构图/姿态</b><br/><span style="font-size:10px; color:#64748b;">点击/拖入/粘贴</span>
+              </div>
+              <img data-role="dir-b-img" class="rsl-hidden" />
+              <button type="button" class="rsl-mini-clear rsl-hidden" data-act="dir-clear-b" title="清除图 B">✕</button>
+            </div>
+            <div class="rsl-mini-drop" data-role="dir-c-drop" tabindex="0" title="点击、拖入或选中后 Ctrl+V 粘贴角色参考图（可选；留空则沿用下方已选角色）">
+              <input type="file" accept="image/*" data-role="dir-c-input" class="rsl-hidden" />
+              <div data-role="dir-c-hint" style="font-size:11px; color:#94a3b8;">
+                <b style="color:#f9a8d4;">👤 图 C · 角色（可选）</b><br/><span style="font-size:10px; color:#64748b;">留空沿用下方角色</span>
+              </div>
+              <img data-role="dir-c-img" class="rsl-hidden" />
+              <button type="button" class="rsl-mini-clear rsl-hidden" data-act="dir-clear-c" title="清除图 C">✕</button>
+            </div>
+          </div>
+          <label class="rsl-check-row" style="font-size:11px; color:#cbd5e1;">
+            <input type="checkbox" data-in="dir_keep_outfit" checked />
+            <span>保留图 C 原作服装（取消勾选则仅锁定图 C 脸/发/瞳特征，自由换装）</span>
+          </label>
+          <input class="rsl-input" data-in="dir_note" placeholder="导演补充指令（可选）：如「背景换霓虹雨夜、表情改微笑」" />
+          <div class="rsl-btn-row" style="gap:5px;">
+            <button class="rsl-btn rsl-btn-primary rsl-btn-sm" style="flex:1; padding:6px 8px;" data-act="director-run-all">🎭 导演台一键合片（LoRA+提示词）</button>
+            <button class="rsl-btn rsl-btn-sm" data-act="director-prompt-only" title="不重算 LoRA，仅极速合成多图解耦提示词">✍️ 仅合提示词</button>
+          </div>
+          <div data-role="director-plan-box" class="rsl-toast rsl-toast-info rsl-hidden" style="border-color:rgba(167,139,250,0.45); background:rgba(76,29,149,0.22); color:#ede9fe;"></div>
+        </div>
+      </details>
     </div>
 
     <!-- Visual Aspect Ratio & Canvas Resolution Card (Real ComfyUI Latent Node Sync) -->
@@ -1481,6 +1763,52 @@ function renderRefStylePanel(container) {
         <button class="rsl-btn rsl-btn-sm" data-act="pw-copy" title="复制提示词">复制</button>
       </div>
     </div>
+
+    <!-- Collapsible Visual Diff QA & Auto-Refinement Loop (90% -> 98%+) -->
+    <details class="rsl-card rsl-details" data-role="refine-card">
+      <summary style="color:#6ee7b7; font-weight:700; font-size:12.5px;">🔬 成图质检 · 自动精修闭环（90% → 98%+）</summary>
+      <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
+        <div style="font-size:11px; color:#94a3b8; line-height:1.4;">
+          点 ComfyUI 运行出图后，一键抓取刚生成的成图与上方参考图并排做 48% 特写级视觉找茬，自动给出 <b>LoRA 权重微调 + 提示词补丁</b>。
+        </div>
+        <div class="rsl-btn-row" style="gap:5px;">
+          <button class="rsl-btn rsl-btn-sm" style="flex:1; border-color:rgba(52,211,153,0.5); color:#6ee7b7;" data-act="refine-grab-latest">📸 一键抓取刚生成的最新成图</button>
+          <button class="rsl-btn rsl-btn-sm" data-act="refine-clear-gen" title="清空已抓取的成图">清空</button>
+        </div>
+        <div class="rsl-mini-drop-grid">
+          <div class="rsl-mini-drop" style="cursor:default; border-style:solid; border-color:#243249;">
+            <div data-role="refine-ref-hint" style="font-size:10.5px; color:#64748b;">目标参考图<br/>（自动同步上方）</div>
+            <img data-role="refine-ref-img" class="rsl-hidden" />
+          </div>
+          <div class="rsl-mini-drop" data-role="refine-gen-drop" tabindex="0" title="点击、拖入或粘贴刚生成的成图">
+            <input type="file" accept="image/*" data-role="refine-gen-input" class="rsl-hidden" />
+            <div data-role="refine-gen-hint" style="font-size:10.5px; color:#94a3b8;">
+              <b style="color:#fde68a;">🖼️ 刚生成成图</b><br/><span style="font-size:10px; color:#64748b;">点上方抓取或拖入</span>
+            </div>
+            <img data-role="refine-gen-img" class="rsl-hidden" />
+          </div>
+        </div>
+        <input class="rsl-input" data-in="refine_feedback" placeholder="可选吐槽（优先修复）：如「逆光不够炸、脸色偏灰、线稿偏粗」" />
+        <button class="rsl-btn rsl-btn-primary" data-act="refine-run">🔬 开始视觉质检 & 生成精修方案</button>
+        <div data-role="refine-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
+
+        <div data-role="refine-result" class="rsl-hidden" style="display:flex; flex-direction:column; gap:6px; border-top:1px solid #243044; padding-top:7px;">
+          <div class="rsl-card-head">
+            <span class="rsl-card-title" style="font-size:12px; color:#fde68a;">📊 视觉差距诊断与精修补丁</span>
+            <span class="rsl-pill rsl-pill-warn" data-role="refine-score-pill">相似度 --</span>
+          </div>
+          <div data-role="refine-verdict" style="font-size:11.5px; color:#e2e8f0; line-height:1.45;"></div>
+          <div data-role="refine-diffs" style="display:flex; flex-direction:column; gap:4px;"></div>
+          <div data-role="refine-adjs" style="display:flex; flex-direction:column; gap:4px;"></div>
+          <div data-role="refine-patches" style="font-size:11px; color:#93c5fd; line-height:1.45; background:#0d1423; border:1px solid #1e3354; border-radius:6px; padding:6px 8px;"></div>
+          <label class="rsl-check-row" style="font-size:11px; color:#cbd5e1;">
+            <input type="checkbox" data-in="refine_lock_seed" checked />
+            <span>🔒 应用精修时同步锁定画布随机种子（保持构图不变，专注对比画风提升）</span>
+          </label>
+          <button class="rsl-btn rsl-btn-accent" data-act="refine-apply">⚡ 一键应用精修方案（调权重 + 改提示词 + 写画布）</button>
+        </div>
+      </div>
+    </details>
   `;
 
   container.appendChild(root);
@@ -1647,8 +1975,74 @@ function renderRefStylePanel(container) {
       img.src = state.imageB64;
       img.classList.remove("rsl-hidden");
       $('[data-role="drop-hint"]').classList.add("rsl-hidden");
+      const refThumb = $('[data-role="refine-ref-img"]');
+      if (refThumb) {
+        refThumb.src = state.imageB64;
+        refThumb.classList.remove("rsl-hidden");
+        $('[data-role="refine-ref-hint"]')?.classList.add("rsl-hidden");
+      }
     };
     reader.readAsDataURL(file);
+  }
+
+  function setMiniSlotImage(slot, fileOrDataUrl) {
+    const applyDataUrl = (dataUrl) => {
+      if (slot === "dir_b") {
+        state.dirCompB64 = dataUrl;
+        const img = $('[data-role="dir-b-img"]');
+        img.onload = () => {
+          state.dirCompW = img.naturalWidth || 0;
+          state.dirCompH = img.naturalHeight || 0;
+        };
+        img.src = dataUrl;
+        img.classList.remove("rsl-hidden");
+        $('[data-role="dir-b-hint"]')?.classList.add("rsl-hidden");
+        $('[data-act="dir-clear-b"]')?.classList.remove("rsl-hidden");
+      } else if (slot === "dir_c") {
+        state.dirCharB64 = dataUrl;
+        const img = $('[data-role="dir-c-img"]');
+        img.src = dataUrl;
+        img.classList.remove("rsl-hidden");
+        $('[data-role="dir-c-hint"]')?.classList.add("rsl-hidden");
+        $('[data-act="dir-clear-c"]')?.classList.remove("rsl-hidden");
+      } else if (slot === "refine_gen") {
+        state.refineGenB64 = dataUrl;
+        const img = $('[data-role="refine-gen-img"]');
+        img.src = dataUrl;
+        img.classList.remove("rsl-hidden");
+        $('[data-role="refine-gen-hint"]')?.classList.add("rsl-hidden");
+      }
+    };
+    if (typeof fileOrDataUrl === "string") {
+      applyDataUrl(fileOrDataUrl);
+      return;
+    }
+    if (!fileOrDataUrl || !fileOrDataUrl.type?.startsWith("image/")) return;
+    const reader = new FileReader();
+    reader.onload = () => applyDataUrl(String(reader.result || ""));
+    reader.readAsDataURL(fileOrDataUrl);
+  }
+
+  function clearMiniSlotImage(slot) {
+    if (slot === "dir_b") {
+      state.dirCompB64 = "";
+      state.dirCompW = 0;
+      state.dirCompH = 0;
+      $('[data-role="dir-b-img"]')?.classList.add("rsl-hidden");
+      $('[data-role="dir-b-hint"]')?.classList.remove("rsl-hidden");
+      $('[data-act="dir-clear-b"]')?.classList.add("rsl-hidden");
+    } else if (slot === "dir_c") {
+      state.dirCharB64 = "";
+      $('[data-role="dir-c-img"]')?.classList.add("rsl-hidden");
+      $('[data-role="dir-c-hint"]')?.classList.remove("rsl-hidden");
+      $('[data-act="dir-clear-c"]')?.classList.add("rsl-hidden");
+    } else if (slot === "refine_gen") {
+      state.refineGenB64 = "";
+      state.refineGenSeed = null;
+      $('[data-role="refine-gen-img"]')?.classList.add("rsl-hidden");
+      $('[data-role="refine-gen-hint"]')?.classList.remove("rsl-hidden");
+      $('[data-role="refine-result"]')?.classList.add("rsl-hidden");
+    }
   }
 
   function getSelectedBaseModelInfo() {
@@ -2170,6 +2564,8 @@ function renderRefStylePanel(container) {
           for (const d of ch.civitai_downloads || []) {
             const tw = (d.trained_words || []).join(", ");
             const prevSrc = String(d.preview_b64 || "").startsWith("data:image/") ? escapeHtml(d.preview_b64) : "";
+            const vidKey = `char:${d.version_id || d.model_id || d.name}`;
+            state.civitaiInstallItems[vidKey] = { ...d, category: "character" };
             dlHtml += `
               <div class="rsl-lora-item" style="background:#0f131f;">
                 ${prevSrc
@@ -2181,9 +2577,10 @@ function renderRefStylePanel(container) {
                     <b style="color:#fcd34d;">${escapeHtml(d.base_model)}</b> · ${escapeHtml(d.size_mb)}MB · 下载 ${escapeHtml(d.downloads)}
                     ${tw ? `<br/>触发词: <span style="color:#93c5fd;">${escapeHtml(tw)}</span>` : ""}
                   </div>
-                  <div class="rsl-btn-row" style="margin-top:4px;">
-                    <a class="rsl-link" href="${safeHttpUrl(d.civitai_url)}" target="_blank" rel="noopener noreferrer">C 站原页 ↗</a>
-                    <a class="rsl-link" style="color:#6ee7b7;font-weight:600;" href="${safeHttpUrl(d.download_url)}" target="_blank" rel="noopener noreferrer">直链下载 ↓</a>
+                  <div class="rsl-btn-row" style="margin-top:4px; gap:6px;">
+                    <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="直接下载 .safetensors + 封面 + .civitai.info 到本地角色目录并立即可挂载">⬇️ 一键安装入库</button>
+                    <a class="rsl-link" href="${safeHttpUrl(d.civitai_url)}" target="_blank" rel="noopener noreferrer">原页 ↗</a>
+                    <a class="rsl-link" style="color:#94a3b8;" href="${safeHttpUrl(d.download_url)}" target="_blank" rel="noopener noreferrer">浏览器下载 ↓</a>
                   </div>
                 </div>
               </div>
@@ -2211,15 +2608,71 @@ function renderRefStylePanel(container) {
     charCard.classList.remove("rsl-hidden");
   }
 
+  function renderEditableStyleMatchesList(baseLabel = "") {
+    const card = $('[data-role="results-card"]');
+    const list = $('[data-role="matches-list"]');
+    if (!list) return;
+    list.innerHTML = "";
+    if (!state.editedMatches.length) {
+      list.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">本地暂未检测到匹配的 ${escapeHtml(baseLabel || "")} 画风 LoRA（已自动隔离其他底模防串库；可点下方 C 站卡片「⬇️ 一键安装入库」自动下载并 AI 补档）。</div>`;
+    } else {
+      state.editedMatches.forEach((m, idx) => {
+        const row = document.createElement("div");
+        row.className = "rsl-lora-item";
+        const thumbUrl = m.preview_path
+          ? buildApiUrl(`/refstyle/preview?path=${encodeURIComponent(m.preview_path)}`)
+          : "";
+        const origModel = Number(m.strength_model || 0);
+        const origClip = Number(m.strength_clip || 0);
+        const clipRatio = origModel > 1e-4 ? origClip / origModel : 0.6;
+        const trigText = (m.triggers || []).join(", ");
+        row.innerHTML = `
+          ${thumbUrl
+            ? `<img class="rsl-lora-thumb" src="${escapeHtml(thumbUrl)}" alt="" />`
+            : `<div class="rsl-lora-thumb" title="无封面图（裸文件直连）">🎨</div>`}
+          <div>
+            <div class="rsl-lora-head">
+              <label class="rsl-check-row" style="gap:5px;">
+                <input type="checkbox" data-mcheck="${idx}" ${m.checked !== false ? "checked" : ""} />
+                <span class="rsl-lora-name">${escapeHtml(m.display_name || m.filename)}</span>
+              </label>
+              <span class="rsl-pill rsl-pill-slot">${escapeHtml(m.slot_label || m.slot || "画风")}</span>
+            </div>
+            <div class="rsl-lora-meta">
+              ${m.vlm_reason ? `${escapeHtml(m.vlm_reason)}` : ""}
+              ${trigText ? `${m.vlm_reason ? "<br/>" : ""}触发词: <span style="color:#93c5fd;">${escapeHtml(trigText)}</span>` : ""}
+            </div>
+            <div class="rsl-slider-row">
+              <span style="font-size:11px; color:#94a3b8;">权重</span>
+              <input type="range" min="0.05" max="1.50" step="0.05" value="${Number(m.strength_model || 0.5).toFixed(2)}" data-mslider="${idx}" />
+              <span class="rsl-slider-val" data-mval="${idx}">${Number(m.strength_model || 0.5).toFixed(2)}</span>
+            </div>
+          </div>
+        `;
+        row.querySelector(`[data-mcheck="${idx}"]`).addEventListener("change", (ev) => {
+          state.editedMatches[idx].checked = ev.target.checked;
+        });
+        row.querySelector(`[data-mslider="${idx}"]`).addEventListener("input", (ev) => {
+          const v = Number(ev.target.value);
+          state.editedMatches[idx].strength_model = v;
+          state.editedMatches[idx].strength_clip = Number((v * clipRatio).toFixed(2));
+          row.querySelector(`[data-mval="${idx}"]`).textContent = v.toFixed(2);
+        });
+        list.appendChild(row);
+      });
+    }
+    if (card) card.classList.remove("rsl-hidden");
+  }
+
   function renderMatchResults(data) {
     const card = $('[data-role="results-card"]');
     const naiCard = $('[data-role="nai-card"]');
-    const list = $('[data-role="matches-list"]');
-    list.innerHTML = "";
     state.lastResult = data;
     state.lastNaiRecipe = data.nai_recipe || null;
     state.editedMatches = (data.matches || []).map((m) => ({ ...m, checked: true }));
-    renderCharacterMatchCard(data.character_match);
+    if (data.character_match !== undefined) {
+      renderCharacterMatchCard(data.character_match);
+    }
 
     // 6-Dimension Visual Style Breakdown
     const anaCard = $('[data-role="analysis-card"]');
@@ -2270,56 +2723,7 @@ function renderRefStylePanel(container) {
         badge.className = "rsl-pill rsl-pill-warn";
         badge.textContent = `${baseTag}本地暂无匹配`;
       }
-
-      if (!state.editedMatches.length) {
-        list.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">本地暂未检测到匹配的 ${escapeHtml(data.base_model_label || "")} 画风 LoRA（已自动隔离其他底模防串库；可参考下方在线推荐或先放入该底模 LoRA 后点右上角「扫库」）。</div>`;
-      } else {
-        state.editedMatches.forEach((m, idx) => {
-          const row = document.createElement("div");
-          row.className = "rsl-lora-item";
-          const thumbUrl = m.preview_path
-            ? buildApiUrl(`/refstyle/preview?path=${encodeURIComponent(m.preview_path)}`)
-            : "";
-          const origModel = Number(m.strength_model || 0);
-          const origClip = Number(m.strength_clip || 0);
-          const clipRatio = origModel > 1e-4 ? origClip / origModel : 0.6;
-          const trigText = (m.triggers || []).join(", ");
-          row.innerHTML = `
-            ${thumbUrl
-              ? `<img class="rsl-lora-thumb" src="${escapeHtml(thumbUrl)}" alt="" />`
-              : `<div class="rsl-lora-thumb" title="无封面图（裸文件直连）">🎨</div>`}
-            <div>
-              <div class="rsl-lora-head">
-                <label class="rsl-check-row" style="gap:5px;">
-                  <input type="checkbox" data-mcheck="${idx}" checked />
-                  <span class="rsl-lora-name">${escapeHtml(m.display_name || m.filename)}</span>
-                </label>
-                <span class="rsl-pill rsl-pill-slot">${escapeHtml(m.slot_label || m.slot)}</span>
-              </div>
-              <div class="rsl-lora-meta">
-                ${m.vlm_reason ? `${escapeHtml(m.vlm_reason)}` : ""}
-                ${trigText ? `${m.vlm_reason ? "<br/>" : ""}触发词: <span style="color:#93c5fd;">${escapeHtml(trigText)}</span>` : ""}
-              </div>
-              <div class="rsl-slider-row">
-                <span style="font-size:11px; color:#94a3b8;">权重</span>
-                <input type="range" min="0.05" max="1.50" step="0.05" value="${Number(m.strength_model).toFixed(2)}" data-mslider="${idx}" />
-                <span class="rsl-slider-val" data-mval="${idx}">${Number(m.strength_model).toFixed(2)}</span>
-              </div>
-            </div>
-          `;
-          row.querySelector(`[data-mcheck="${idx}"]`).addEventListener("change", (ev) => {
-            state.editedMatches[idx].checked = ev.target.checked;
-          });
-          row.querySelector(`[data-mslider="${idx}"]`).addEventListener("input", (ev) => {
-            const v = Number(ev.target.value);
-            state.editedMatches[idx].strength_model = v;
-            state.editedMatches[idx].strength_clip = Number((v * clipRatio).toFixed(2));
-            row.querySelector(`[data-mval="${idx}"]`).textContent = v.toFixed(2);
-          });
-          list.appendChild(row);
-        });
-      }
-      card.classList.remove("rsl-hidden");
+      renderEditableStyleMatchesList(data.base_model_label || "");
     }
 
     // Civitai / Multi-Platform Online Recommendations Card
@@ -2350,6 +2754,8 @@ function renderRefStylePanel(container) {
         crow.className = "rsl-lora-item";
         const tw = (item.trained_words || []).join(", ");
         const prevSrc = String(item.preview_b64 || "").startsWith("data:image/") ? escapeHtml(item.preview_b64) : "";
+        const vidKey = `style:${item.version_id || item.model_id || item.name}`;
+        state.civitaiInstallItems[vidKey] = { ...item, category: "style" };
         crow.innerHTML = `
           ${prevSrc ? `<img class="rsl-lora-thumb" src="${prevSrc}" alt="" />` : `<div class="rsl-lora-thumb">🌐</div>`}
           <div>
@@ -2358,9 +2764,10 @@ function renderRefStylePanel(container) {
               <b style="color:#6ee7b7;">${escapeHtml(item.base_model)}</b> · ${escapeHtml(item.size_mb)}MB · 下载 ${escapeHtml(item.downloads)}
               ${tw ? `<br/>触发词: <span style="color:#93c5fd;">${escapeHtml(tw)}</span>` : ""}
             </div>
-            <div class="rsl-btn-row" style="margin-top:4px;">
-              <a class="rsl-link" href="${safeHttpUrl(item.civitai_url)}" target="_blank" rel="noopener noreferrer">C 站原页 ↗</a>
-              <a class="rsl-link" style="color:#6ee7b7;font-weight:600;" href="${safeHttpUrl(item.download_url)}" target="_blank" rel="noopener noreferrer">直链下载 ↓</a>
+            <div class="rsl-btn-row" style="margin-top:4px; gap:6px;">
+              <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-install" data-act="civitai-install" data-vidkey="${escapeHtml(vidKey)}" title="下载 .safetensors + 封面 + .civitai.info，并自动增量扫库 + AI 六维补档，立即可用">⬇️ 一键安装入库</button>
+              <a class="rsl-link" href="${safeHttpUrl(item.civitai_url)}" target="_blank" rel="noopener noreferrer">原页 ↗</a>
+              <a class="rsl-link" style="color:#94a3b8;" href="${safeHttpUrl(item.download_url)}" target="_blank" rel="noopener noreferrer">浏览器下载 ↓</a>
             </div>
           </div>
         `;
@@ -2379,10 +2786,232 @@ function renderRefStylePanel(container) {
     }
   }
 
-  // Dropzone events
+  function renderRefineResultPanel(res) {
+    state.lastRefineResult = res;
+    const panel = $('[data-role="refine-result"]');
+    const scorePill = $('[data-role="refine-score-pill"]');
+    const verdictEl = $('[data-role="refine-verdict"]');
+    const diffsEl = $('[data-role="refine-diffs"]');
+    const adjsEl = $('[data-role="refine-adjs"]');
+    const patchesEl = $('[data-role="refine-patches"]');
+    if (!panel) return;
+
+    const sc = Number(res.similarity_score || 0);
+    scorePill.textContent = `当前契合度 ${sc}/100`;
+    scorePill.className = `rsl-pill ${sc >= 88 ? "rsl-pill-ok" : sc >= 70 ? "rsl-pill-warn" : "rsl-pill-err"}`;
+    verdictEl.textContent = res.verdict_summary || "";
+
+    diffsEl.innerHTML = (res.diffs || [])
+      .map((d) => {
+        const st = String(d.status || "");
+        const cls = st.includes("到位") || st.includes("良好")
+          ? "rsl-diff-ok"
+          : st.includes("偏移") || st.includes("过强")
+            ? "rsl-diff-err"
+            : "rsl-diff-warn";
+        return `<div class="rsl-diff-row"><span class="rsl-diff-tag ${cls}">${escapeHtml(d.dim)}·${escapeHtml(st)}</span><span>${escapeHtml(d.finding)}</span></div>`;
+      })
+      .join("");
+
+    const adjRows = (res.lora_adjustments || []).map((a) => {
+      let badge = "";
+      if (a.action === "add") {
+        badge = `<span style="color:#6ee7b7; font-weight:700;">+ 新增 ${Number(a.new_weight).toFixed(2)}</span>`;
+      } else if (a.action === "remove") {
+        badge = `<span style="color:#fca5a5; font-weight:700;">✕ 移除 (原 ${Number(a.old_weight).toFixed(2)})</span>`;
+      } else if (a.action === "adjust") {
+        const arrow = a.delta > 0 ? "▲" : "▼";
+        const col = a.delta > 0 ? "#fde68a" : "#93c5fd";
+        badge = `<span style="color:${col}; font-weight:700;">${Number(a.old_weight).toFixed(2)} → ${Number(a.new_weight).toFixed(2)} ${arrow}</span>`;
+      } else {
+        badge = `<span style="color:#94a3b8;">保持 ${Number(a.new_weight).toFixed(2)}</span>`;
+      }
+      return `<div class="rsl-adj-item"><b>${escapeHtml(a.display_name || a.filename)}</b> · ${badge}<div style="color:#94a3b8; margin-top:2px;">${escapeHtml(a.reason || "")}</div></div>`;
+    });
+    adjsEl.innerHTML = adjRows.length
+      ? `<div style="font-size:11px; font-weight:600; color:#a5b4fc;">🎛️ LoRA 权重精修建议：</div>${adjRows.join("")}`
+      : "";
+
+    const pNotes = res.prompt_patch_notes || [];
+    patchesEl.innerHTML = pNotes.length
+      ? `<div style="font-weight:600; color:#7dd3fc; margin-bottom:3px;">✍️ 提示词补丁说明：</div>${pNotes.map((x) => `<div>• ${escapeHtml(x)}</div>`).join("")}${res.recommended_next_step ? `<div style="color:#a5b4fc; margin-top:4px;">💡 ${escapeHtml(res.recommended_next_step)}</div>` : ""}`
+      : (res.recommended_next_step ? `💡 ${escapeHtml(res.recommended_next_step)}` : "已生成优化后的精修提示词。");
+
+    panel.classList.remove("rsl-hidden");
+  }
+
+  async function runCivitaiInstall(btn, vidKey) {
+    if (state.backendOutdated) {
+      showToast("main-msg", "⚠️ 当前 ComfyUI 后台仍是旧版代码，请先彻底重启 ComfyUI 后再使用一键安装入库！", "err");
+      return;
+    }
+    const item = state.civitaiInstallItems[vidKey];
+    if (!item) return;
+    const bm = getSelectedBaseModelInfo();
+    const vid = Number(item.version_id || 0);
+    btn.disabled = true;
+    btn.textContent = "⬇️ 连接 C 站...";
+    showToast("main-msg", `⬇️ 正在安全下载「${item.name}」到本地 models/loras/ 并自动入库补档...`, "info");
+
+    let pollTimer = null;
+    if (vid > 0) {
+      pollTimer = setInterval(async () => {
+        try {
+          const st = await apiGet(`/refstyle/download_status?version_id=${encodeURIComponent(String(vid))}`);
+          if (st?.ok && st.found) {
+            if (st.status === "downloading") {
+              btn.textContent = st.total_mb > 0 ? `⬇️ ${st.percent}% (${st.downloaded_mb}M)` : `⬇️ ${st.downloaded_mb}M...`;
+            } else if (st.status === "verifying") {
+              btn.textContent = "🔍 校验文件...";
+            } else if (st.status === "indexing") {
+              btn.textContent = "🔄 增量扫库...";
+            } else if (st.status === "enriching") {
+              btn.textContent = "✨ AI 补档中...";
+            }
+          }
+        } catch {}
+      }, 650);
+    }
+
+    try {
+      const res = await apiPost("/refstyle/download_lora", {
+        download_url: item.download_url || "",
+        version_id: vid,
+        model_id: Number(item.model_id || 0),
+        name: item.name || "",
+        filename: item.filename || "",
+        civitai_base_model: item.base_model || "",
+        trained_words: item.trained_words || [],
+        preview_b64: item.preview_b64 || "",
+        preview_url: item.best_preview_url || (item.preview_urls || [])[0] || "",
+        civitai_url: item.civitai_url || "",
+        category: item.category || "style",
+        profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
+        base_model: bm.id,
+        custom_base_model: bm.customName,
+        auto_enrich_note: true,
+      });
+      if (res.ok && res.installed_lora) {
+        const inst = { ...res.installed_lora, checked: true };
+        if (inst.category === "character") {
+          const existsIdx = state.editedCharMatches.findIndex((x) => x.filename === inst.filename);
+          if (existsIdx >= 0) state.editedCharMatches[existsIdx] = inst;
+          else state.editedCharMatches.push(inst);
+        } else {
+          const existsIdx = state.editedMatches.findIndex((x) => x.filename === inst.filename);
+          if (existsIdx >= 0) state.editedMatches[existsIdx] = inst;
+          else state.editedMatches.push(inst);
+          renderEditableStyleMatchesList(bm.displayName);
+          const badge = $('[data-role="fit-badge"]');
+          if (badge) {
+            badge.className = "rsl-pill rsl-pill-ok";
+            badge.textContent = `${bm.displayName} · 已含新装 ${state.editedMatches.length} 款`;
+          }
+        }
+        btn.textContent = "✅ 已入库并加入配方";
+        const tokStr = recordAndFormatTokens(res.token_usage);
+        showToast("main-msg", `${res.report}${tokStr}\n已自动勾选加入当前配方，可直接点「⚡ 写入画布」（若画布原生下拉尚未刷出新文件，可按 R 刷新节点定义）。`, "ok");
+        await refreshStatus();
+      } else {
+        btn.disabled = false;
+        btn.textContent = "⬇️ 重试安装";
+        showToast("main-msg", `❌ 安装失败：${res.error || "未知错误"}`, "err");
+      }
+    } catch (e) {
+      btn.disabled = false;
+      btn.textContent = "⬇️ 重试安装";
+      showToast("main-msg", `❌ 安装异常：${e}`, "err");
+    } finally {
+      if (pollTimer) clearInterval(pollTimer);
+    }
+  }
+
+  async function runDirectorCompose(runStyleMatch, triggerBtn) {
+    if (state.backendOutdated) {
+      showToast("main-msg", "⚠️ ComfyUI 后台尚未重启（仍是旧版），请先彻底重启 ComfyUI 后再使用多图导演台！", "err");
+      return;
+    }
+    if (!state.imageB64) {
+      showToast("main-msg", "请先在上方放入「图 A · 画风参考图」！", "err");
+      return;
+    }
+    if (!(await ensureApiReadyOrPrompt("main-msg"))) return;
+    const bm = getSelectedBaseModelInfo();
+    if (triggerBtn) triggerBtn.disabled = true;
+    showToast(
+      "main-msg",
+      runStyleMatch
+        ? `🎭 导演台正在并发执行：图 A 提取「${bm.displayName}」画风 LoRA + 图 B 解耦构图姿态 + 图 C 锁定角色...`
+        : "🎭 导演台正在极速合成多图解耦提示词...",
+      "info"
+    );
+    try {
+      const activeBuiltins = getActiveBuiltinCharPrompts().join(", ");
+      const res = await apiPost("/refstyle/director_compose", {
+        style_image_b64: state.imageB64,
+        comp_image_b64: state.dirCompB64,
+        char_image_b64: state.dirCharB64,
+        keep_char_outfit: Boolean($('[data-in="dir_keep_outfit"]')?.checked ?? true),
+        active_character_prompt: activeBuiltins,
+        triggers: runStyleMatch ? "" : getCheckedTriggersString(),
+        director_note: ($('[data-in="dir_note"]')?.value || "").trim(),
+        framing_instruction: buildCombinedPromptInstruction(),
+        style_mode: $('[data-pw="style_mode"]')?.value || "natural_en",
+        run_style_match: Boolean(runStyleMatch),
+        enable_character_match: Boolean($('[data-in="enable_character_match"]')?.checked ?? true),
+        profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
+        base_model: bm.id,
+        custom_base_model: bm.customName,
+        max_loras: Number($('[data-in="max_loras"]')?.value || 8),
+        max_single_weight: Number($('[data-in="max_single_weight"]')?.value || 1.0),
+        max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
+        slot_exclusive: Boolean($('[data-in="slot_exclusive"]')?.checked ?? true),
+        exclude_loras: $('[data-in="exclude_loras"]')?.value?.trim() || "",
+        ar_tier: state.arTier,
+      });
+      if (res.ok) {
+        if (res.match_payload) {
+          renderMatchResults(res.match_payload);
+        } else if (res.character_match) {
+          renderCharacterMatchCard(res.character_match);
+        }
+        if (res.composed_prompt) {
+          pwEditor.value = res.composed_prompt;
+        }
+        state.lastDirectorAspect = res.recommended_aspect || null;
+        const plan = res.decoupled_plan || {};
+        const planBox = $('[data-role="director-plan-box"]');
+        if (planBox) {
+          const asp = res.recommended_aspect;
+          const aspBtn = asp && asp.source === "comp_b"
+            ? `<div style="margin-top:5px;"><button type="button" class="rsl-btn rsl-btn-sm" data-act="director-apply-ar" style="border-color:rgba(167,139,250,0.6); color:#ddd6fe;">📐 套用图 B 画幅 (${asp.width}×${asp.height})</button></div>`
+            : "";
+          planBox.innerHTML = `
+            <div><b>🎨 图 A 画风：</b>${escapeHtml(plan.style_from_a || "")}</div>
+            <div><b>🎬 图 B 构图：</b>${escapeHtml(plan.composition_from_b || "")}</div>
+            <div><b>👤 图 C 角色：</b>${escapeHtml(plan.character_from_c || "")}</div>
+            ${aspBtn}
+          `;
+          planBox.classList.remove("rsl-hidden");
+        }
+        const tokStr = recordAndFormatTokens(res.token_usage);
+        showToast("main-msg", `✅ 导演台多图解耦合成完成（${res.elapsed_sec}s${tokStr}）！已自动填入下方提示词工坊，可直接点「🚀 全套一键写入」。`, "ok");
+        await refreshStatus();
+      } else {
+        showToast("main-msg", `❌ 导演台合成失败：${res.error || "未知错误"}`, "err");
+      }
+    } catch (e) {
+      showToast("main-msg", `❌ 导演台异常：${e}`, "err");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  // Dropzone events (Main Ref A + Director B/C + Refine Gen)
   const dz = $('[data-role="dropzone"]');
   const fileIn = $('[data-role="file-input"]');
-  dz.addEventListener("click", () => fileIn.click());
+  dz.addEventListener("mouseenter", () => { state.activePasteTarget = "ref_a"; });
+  dz.addEventListener("click", () => { state.activePasteTarget = "ref_a"; fileIn.click(); });
   fileIn.addEventListener("change", () => {
     if (fileIn.files?.[0]) setReferenceImageFile(fileIn.files[0]);
   });
@@ -2396,14 +3025,55 @@ function renderRefStylePanel(container) {
     dz.classList.remove("dragover");
     if (e.dataTransfer?.files?.[0]) setReferenceImageFile(e.dataTransfer.files[0]);
   });
+
+  function bindMiniDropzone(dropRole, inputRole, slotName) {
+    const box = $(`[data-role="${dropRole}"]`);
+    const inp = $(`[data-role="${inputRole}"]`);
+    if (!box || !inp) return;
+    box.addEventListener("mouseenter", () => { state.activePasteTarget = slotName; });
+    box.addEventListener("focus", () => { state.activePasteTarget = slotName; });
+    box.addEventListener("click", (e) => {
+      if (e.target.closest("[data-act]")) return;
+      state.activePasteTarget = slotName;
+      inp.click();
+    });
+    inp.addEventListener("change", () => {
+      if (inp.files?.[0]) setMiniSlotImage(slotName, inp.files[0]);
+    });
+    box.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      box.classList.add("dragover");
+    });
+    box.addEventListener("dragleave", () => box.classList.remove("dragover"));
+    box.addEventListener("drop", (e) => {
+      e.preventDefault();
+      box.classList.remove("dragover");
+      if (e.dataTransfer?.files?.[0]) setMiniSlotImage(slotName, e.dataTransfer.files[0]);
+    });
+  }
+  bindMiniDropzone("dir-b-drop", "dir-b-input", "dir_b");
+  bindMiniDropzone("dir-c-drop", "dir-c-input", "dir_c");
+  bindMiniDropzone("refine-gen-drop", "refine-gen-input", "refine_gen");
+
   root.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items || [];
     for (const it of items) {
       if (it.type && it.type.startsWith("image/")) {
         const f = it.getAsFile();
         if (f) {
-          setReferenceImageFile(f);
-          showToast("main-msg", "已从剪贴板粘贴参考图。", "info");
+          if (state.activePasteTarget === "dir_b") {
+            setMiniSlotImage("dir_b", f);
+            showToast("main-msg", "🎬 已粘贴到「图 B · 构图/姿态」。", "info");
+          } else if (state.activePasteTarget === "dir_c") {
+            setMiniSlotImage("dir_c", f);
+            showToast("main-msg", "👤 已粘贴到「图 C · 角色参考图」。", "info");
+          } else if (state.activePasteTarget === "refine_gen") {
+            setMiniSlotImage("refine_gen", f);
+            showToast("refine-msg", "🖼️ 已粘贴到「刚生成成图」。", "info");
+          } else {
+            setReferenceImageFile(f);
+            showToast("main-msg", "已从剪贴板粘贴参考图。", "info");
+          }
           break;
         }
       }
@@ -3100,6 +3770,134 @@ function renderRefStylePanel(container) {
       } catch {
         showToast("pw-msg", "请手动选中复制。", "info");
       }
+    } else if (act === "civitai-install") {
+      const vidKey = btn.getAttribute("data-vidkey") || "";
+      if (vidKey) await runCivitaiInstall(btn, vidKey);
+    } else if (act === "dir-clear-b") {
+      clearMiniSlotImage("dir_b");
+    } else if (act === "dir-clear-c") {
+      clearMiniSlotImage("dir_c");
+    } else if (act === "director-run-all") {
+      await runDirectorCompose(true, btn);
+    } else if (act === "director-prompt-only") {
+      await runDirectorCompose(false, btn);
+    } else if (act === "director-apply-ar") {
+      const asp = state.lastDirectorAspect;
+      if (asp && asp.width && asp.height) {
+        setAspectDimensions(asp.width, asp.height, "", true, false);
+        showToast("main-msg", `📐 已套用图 B 构图画幅 ${asp.width}×${asp.height} 并同步画布！`, "ok");
+      }
+    } else if (act === "refine-grab-latest") {
+      btn.disabled = true;
+      showToast("refine-msg", "📸 正在从 ComfyUI 历史记录抓取最新生成的成图...", "info");
+      try {
+        const g = await grabLatestComfyOutput();
+        if (g.ok && g.imageB64) {
+          state.refineGenSeed = g.seed ?? null;
+          setMiniSlotImage("refine_gen", g.imageB64);
+          showToast("refine-msg", g.message, "ok");
+        } else {
+          showToast("refine-msg", g.message, "err");
+        }
+      } catch (e) {
+        showToast("refine-msg", `抓取异常：${e}`, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    } else if (act === "refine-clear-gen") {
+      clearMiniSlotImage("refine_gen");
+    } else if (act === "refine-run") {
+      if (state.backendOutdated) {
+        showToast("refine-msg", "⚠️ ComfyUI 后台尚未重启（仍是旧版），请先重启 ComfyUI 后再使用自动精修！", "err");
+        return;
+      }
+      if (!state.imageB64) {
+        showToast("refine-msg", "请先在上方放入目标参考图！", "err");
+        return;
+      }
+      if (!state.refineGenB64) {
+        showToast("refine-msg", "请先点「📸 一键抓取刚生成的最新成图」或拖入成图！", "err");
+        return;
+      }
+      if (!(await ensureApiReadyOrPrompt("refine-msg"))) return;
+      btn.disabled = true;
+      showToast("refine-msg", "🔬 正在截取 48% 局部高清特写并对参考图与成图进行深度视觉找茬（约 12–25 秒）...", "info");
+      try {
+        const bm = getSelectedBaseModelInfo();
+        let curPrompt = pwEditor.value.trim();
+        if (!curPrompt) {
+          const cr = readPromptFromCanvas();
+          if (cr.ok && cr.text) {
+            curPrompt = cr.text;
+            pwEditor.value = curPrompt;
+          }
+        }
+        const activeLoras = [
+          ...state.editedCharMatches.filter((m) => m.checked),
+          ...state.editedMatches.filter((m) => m.checked),
+        ];
+        const res = await apiPost("/refstyle/refine_diff", {
+          ref_image_b64: state.imageB64,
+          gen_image_b64: state.refineGenB64,
+          current_loras: activeLoras,
+          current_prompt: curPrompt,
+          profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
+          base_model: bm.id,
+          custom_base_model: bm.customName,
+          style_mode: $('[data-pw="style_mode"]')?.value || "natural_en",
+          user_feedback: ($('[data-in="refine_feedback"]')?.value || "").trim(),
+          max_single_weight: Number($('[data-in="max_single_weight"]')?.value || 1.0),
+          max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
+        });
+        if (res.ok) {
+          renderRefineResultPanel(res);
+          const tokStr = recordAndFormatTokens(res.token_usage);
+          showToast("refine-msg", `✅ 视觉质检完成（${res.elapsed_sec}s${tokStr}）！查看下方差距与精修方案，点「⚡ 一键应用精修」即可复跑。`, "ok");
+        } else {
+          showToast("refine-msg", `❌ 质检失败：${res.error || "未知错误"}`, "err");
+        }
+      } catch (e) {
+        showToast("refine-msg", `❌ 质检异常：${e}`, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    } else if (act === "refine-apply") {
+      const rf = state.lastRefineResult;
+      if (!rf) {
+        showToast("refine-msg", "请先运行视觉质检生成精修方案。", "info");
+        return;
+      }
+      const msgs = [];
+      let allOk = true;
+      const bm = getSelectedBaseModelInfo();
+      if (Array.isArray(rf.updated_style_loras)) {
+        state.editedMatches = rf.updated_style_loras.map((x) => ({ ...x, checked: true }));
+        renderEditableStyleMatchesList(bm.displayName);
+      }
+      if (Array.isArray(rf.updated_char_loras) && rf.updated_char_loras.length) {
+        state.editedCharMatches = rf.updated_char_loras.map((x) => ({ ...x, checked: true }));
+      }
+      const combined = [
+        ...state.editedCharMatches.filter((m) => m.checked),
+        ...state.editedMatches.filter((m) => m.checked),
+      ];
+      if (combined.length > 0) {
+        const replaceOld = Boolean($('[data-in="replace_style_slots"]')?.checked ?? true);
+        const lr = applyLorasToCanvas(combined, replaceOld, state.editedCharMatches.some((m) => m.checked));
+        msgs.push(lr.message);
+        if (!lr.ok) allOk = false;
+      }
+      if (rf.refined_prompt) {
+        pwEditor.value = rf.refined_prompt;
+        const pr = writePromptToCanvas(rf.refined_prompt);
+        msgs.push(pr.message);
+        if (!pr.ok) allOk = false;
+      }
+      if ($('[data-in="refine_lock_seed"]')?.checked) {
+        const sr = lockCanvasSeed(state.refineGenSeed);
+        msgs.push(sr.message);
+      }
+      showToast("refine-msg", msgs.join("\n") || "✅ 精修方案已应用！", allOk ? "ok" : "err");
     }
   });
 

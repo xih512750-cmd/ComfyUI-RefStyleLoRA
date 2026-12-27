@@ -28,13 +28,14 @@ from aiohttp import web
 from PIL import Image
 
 try:
-    from . import builtin_characters, character_engine, civitai_fallback, config_manager, prompt_engine, style_engine
+    from . import builtin_characters, character_engine, civitai_fallback, config_manager, prompt_engine, studio_engine, style_engine
 except ImportError:
     import builtin_characters  # type: ignore
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
     import prompt_engine  # type: ignore
+    import studio_engine  # type: ignore
     import style_engine  # type: ignore
 
 _ROUTES_REGISTERED = False
@@ -258,6 +259,11 @@ async def handle_status(request: web.Request) -> web.Response:
                 "ok": True,
                 "version": config_manager.PLUGIN_VERSION,
                 "online_only": True,
+                "features": [
+                    "civitai_1click_install",
+                    "visual_diff_refine",
+                    "multi_image_director",
+                ],
                 "provider_status": {
                     "active_provider": active_pid,
                     "label": active_p.get("label", active_pid),
@@ -734,6 +740,202 @@ async def handle_enrich_notes(request: web.Request) -> web.Response:
         return _json_err(str(e), status=500)
 
 
+async def handle_download_lora(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+
+    def _run_dl() -> Dict[str, Any]:
+        tracker = civitai_fallback.TokenUsageTracker()
+        tok = civitai_fallback.set_current_token_tracker(tracker)
+        try:
+            r = studio_engine.download_and_install_civitai_lora(
+                download_url=str(body.get("download_url") or ""),
+                version_id=int(body.get("version_id") or 0),
+                model_id=int(body.get("model_id") or 0),
+                name=str(body.get("name") or ""),
+                filename=str(body.get("filename") or ""),
+                civitai_base_model=str(body.get("civitai_base_model") or ""),
+                trained_words=body.get("trained_words") or [],
+                preview_b64=str(body.get("preview_b64") or ""),
+                preview_url=str(body.get("preview_url") or ""),
+                civitai_url=str(body.get("civitai_url") or ""),
+                category=str(body.get("category") or "style"),
+                profile_name=str(body.get("profile_name") or ""),
+                base_model=str(body.get("base_model") or "krea2"),
+                custom_base_model=str(body.get("custom_base_model") or ""),
+                target_subdir=str(body.get("target_subdir") or ""),
+                auto_enrich_note=bool(body.get("auto_enrich_note", True)),
+                provider_override=str(body.get("provider_override") or "").strip() or None,
+            )
+            r["profiles"] = style_engine.list_profiles()
+            r["token_usage"] = tracker.snapshot()
+            return r
+        finally:
+            civitai_fallback.reset_current_token_tracker(tok)
+
+    try:
+        res = await asyncio.to_thread(_run_dl)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
+async def handle_download_status(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    vid = request.query.get("version_id", "").strip()
+    return web.json_response(studio_engine.get_download_progress(vid))
+
+
+def _decode_b64_pil(raw_b64: str) -> Image.Image:
+    s = str(raw_b64 or "").strip()
+    if "base64," in s:
+        s = s.split("base64,", 1)[1]
+    return Image.open(io.BytesIO(base64.b64decode(s))).convert("RGB")
+
+
+async def handle_refine_diff(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+
+    ref_b64 = str(body.get("ref_image_b64") or "").strip()
+    gen_b64 = str(body.get("gen_image_b64") or "").strip()
+    if not ref_b64:
+        return _json_err("请先在上方放入目标参考图。")
+    if not gen_b64:
+        return _json_err("请先抓取或拖入刚生成的成图。")
+    try:
+        ref_im = _decode_b64_pil(ref_b64)
+        gen_im = _decode_b64_pil(gen_b64)
+    except Exception as e:
+        return _json_err(f"图像解码失败：{e}")
+
+    current_loras = body.get("current_loras") if isinstance(body.get("current_loras"), list) else []
+    current_prompt = str(body.get("current_prompt") or "")
+    profile_name = str(body.get("profile_name") or "").strip()
+    base_model = str(body.get("base_model") or "krea2").strip()
+    custom_base_model = str(body.get("custom_base_model") or "").strip()
+    style_mode = str(body.get("style_mode") or "natural_en").strip()
+    user_feedback = str(body.get("user_feedback") or "").strip()
+    max_single_weight = float(body.get("max_single_weight", 1.00))
+    max_total_weight = float(body.get("max_total_weight", 3.50))
+    provider_override = str(body.get("provider_override") or "").strip() or None
+
+    def _run_refine() -> Dict[str, Any]:
+        tracker = civitai_fallback.TokenUsageTracker()
+        tok = civitai_fallback.set_current_token_tracker(tracker)
+        try:
+            r = studio_engine.visual_diff_refine(
+                ref_im,
+                gen_im,
+                current_loras=current_loras,
+                current_prompt=current_prompt,
+                profile_name=profile_name,
+                base_model=base_model,
+                custom_base_model=custom_base_model,
+                style_mode=style_mode,
+                user_feedback=user_feedback,
+                max_single_weight=max_single_weight,
+                max_total_weight=max_total_weight,
+                provider_override=provider_override,
+            )
+            r["token_usage"] = tracker.snapshot()
+            return r
+        finally:
+            civitai_fallback.reset_current_token_tracker(tok)
+
+    try:
+        res = await asyncio.to_thread(_run_refine)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
+async def handle_director_compose(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+
+    style_b64 = str(body.get("style_image_b64") or "").strip()
+    if not style_b64:
+        return _json_err("请先放入「图 A · 画风参考图」。")
+    try:
+        style_im = _decode_b64_pil(style_b64)
+        comp_im = _decode_b64_pil(body["comp_image_b64"]) if str(body.get("comp_image_b64") or "").strip() else None
+        char_im = _decode_b64_pil(body["char_image_b64"]) if str(body.get("char_image_b64") or "").strip() else None
+    except Exception as e:
+        return _json_err(f"导演台参考图解码失败：{e}")
+
+    def _run_dir() -> Dict[str, Any]:
+        tracker = civitai_fallback.TokenUsageTracker()
+        tok = civitai_fallback.set_current_token_tracker(tracker)
+        try:
+            r = studio_engine.multi_image_director_compose(
+                style_im,
+                comp_image=comp_im,
+                char_image=char_im,
+                keep_char_outfit=bool(body.get("keep_char_outfit", True)),
+                active_character_prompt=str(body.get("active_character_prompt") or ""),
+                triggers=str(body.get("triggers") or ""),
+                director_note=str(body.get("director_note") or ""),
+                framing_instruction=str(body.get("framing_instruction") or ""),
+                style_mode=str(body.get("style_mode") or "natural_en"),
+                run_style_match=bool(body.get("run_style_match", True)),
+                enable_character_match=bool(body.get("enable_character_match", True)),
+                profile_name=str(body.get("profile_name") or ""),
+                base_model=str(body.get("base_model") or "krea2"),
+                custom_base_model=str(body.get("custom_base_model") or ""),
+                max_loras=int(body.get("max_loras", 8)),
+                max_single_weight=float(body.get("max_single_weight", 1.00)),
+                max_total_weight=float(body.get("max_total_weight", 3.50)),
+                slot_exclusive=bool(body.get("slot_exclusive", True)),
+                exclude_loras=str(body.get("exclude_loras") or ""),
+                ar_tier=str(body.get("ar_tier") or "1k"),
+                provider_override=str(body.get("provider_override") or "").strip() or None,
+            )
+            out: Dict[str, Any] = {
+                "ok": True,
+                "decoupled_plan": r["decoupled_plan"],
+                "composed_prompt": r["composed_prompt"],
+                "style_mode": r["style_mode"],
+                "recommended_aspect": r["recommended_aspect"],
+                "elapsed_sec": r["elapsed_sec"],
+                "token_usage": tracker.snapshot(),
+            }
+            if r.get("style_match") is not None:
+                sm = _serialize_match_for_ui(r["style_match"])
+                sm["civitai"] = r.get("civitai") or {}
+                if r.get("character_match") is not None:
+                    sm["character_match"] = r["character_match"]
+                out["match_payload"] = sm
+            elif r.get("character_match") is not None:
+                out["character_match"] = r["character_match"]
+            return out
+        finally:
+            civitai_fallback.reset_current_token_tracker(tok)
+
+    try:
+        res = await asyncio.to_thread(_run_dir)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
 async def handle_builtin_characters(request: web.Request) -> web.Response:
     try:
         data = builtin_characters.list_builtin_characters_for_ui()
@@ -776,6 +978,10 @@ def register_routes() -> bool:
         routes.post("/refstyle/test_api")(handle_test_api)
         routes.post("/refstyle/index")(handle_index)
         routes.post("/refstyle/enrich_notes")(handle_enrich_notes)
+        routes.post("/refstyle/download_lora")(handle_download_lora)
+        routes.get("/refstyle/download_status")(handle_download_status)
+        routes.post("/refstyle/refine_diff")(handle_refine_diff)
+        routes.post("/refstyle/director_compose")(handle_director_compose)
         routes.post("/refstyle/match")(handle_match)
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)

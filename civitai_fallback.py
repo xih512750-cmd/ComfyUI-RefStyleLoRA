@@ -733,6 +733,7 @@ def auto_generate_style_notes_vlm(
     custom_base_model: str = "",
     overwrite_existing: bool = False,
     provider_override: Optional[str] = None,
+    only_rel_posix: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Batch-generate concise Chinese 6-dim style descriptions for local style LoRAs lacking notes:
@@ -783,7 +784,12 @@ def auto_generate_style_notes_vlm(
     targets_txt: List[Dict[str, Any]] = []
     skipped = 0
 
+    only_key = str(only_rel_posix or "").replace("\\", "/").strip().lower()
     for it in items:
+        rel_k = str(it.get("rel_posix") or it.get("filename") or "").replace("\\", "/").strip().lower()
+        if only_key and rel_k != only_key and str(it.get("filename") or "").strip().lower() != only_key:
+            skipped += 1
+            continue
         note = str(it.get("style_note") or "").strip()
         is_rich = bool(note) and not note.startswith("训练词:") and len(note) >= 10
         if is_rich and not overwrite_existing:
@@ -1321,10 +1327,12 @@ def _fetch_civitai_candidates(
 
                 files = chosen_ver.get("files") or []
                 dl_url = ""
+                file_name = ""
                 file_size_mb = 0.0
                 for f in files:
                     if f.get("primary") or f.get("type") == "Model":
                         dl_url = str(f.get("downloadUrl") or "")
+                        file_name = str(f.get("name") or "").strip()
                         file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
                         break
                 if not dl_url:
@@ -1337,6 +1345,7 @@ def _fetch_civitai_candidates(
                     "version_id": vid,
                     "name": str(m.get("name") or f"Model {mid}"),
                     "version_name": str(chosen_ver.get("name") or ""),
+                    "filename": file_name,
                     "base_model": str(chosen_ver.get("baseModel") or ""),
                     "trained_words": tw,
                     "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),

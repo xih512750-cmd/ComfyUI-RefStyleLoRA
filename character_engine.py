@@ -681,10 +681,12 @@ def _search_civitai_character_loras(
                     continue
                 files = chosen_ver.get("files") or []
                 dl_url = ""
+                file_name = ""
                 size_mb = 0.0
                 for f in files:
                     if f.get("primary") or f.get("type") == "Model":
                         dl_url = str(f.get("downloadUrl") or "")
+                        file_name = str(f.get("name") or "").strip()
                         size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
                         break
                 if not dl_url:
@@ -692,7 +694,9 @@ def _search_civitai_character_loras(
 
                 prev_urls = civitai_fallback._pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=1)
                 preview_b64 = ""
+                best_prev_url = ""
                 if prev_urls:
+                    best_prev_url = civitai_fallback._resize_civitai_url(prev_urls[0], width=384)
                     pim = civitai_fallback._download_preview_pil(prev_urls[0], proxies)
                     if pim is not None:
                         preview_b64 = "data:image/jpeg;base64," + civitai_fallback._pil_to_jpeg_b64(
@@ -705,12 +709,14 @@ def _search_civitai_character_loras(
                     "model_id": mid,
                     "version_id": vid,
                     "name": str(m.get("name") or f"Model {mid}"),
+                    "filename": file_name,
                     "base_model": str(chosen_ver.get("baseModel") or ""),
                     "size_mb": size_mb,
                     "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
                     "trained_words": tw,
                     "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
                     "download_url": dl_url,
+                    "best_preview_url": best_prev_url,
                     "preview_b64": preview_b64,
                 }
                 if len(dedup) >= top_k * 2:

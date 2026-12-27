@@ -339,7 +339,7 @@ def call_vlm_with_images(
                     continue
                 if isinstance(exc, requests.exceptions.Timeout):
                     raise RuntimeError(
-                        f"接口响应超时（>{req_timeout[1]}s，服务商当前高峰排队较慢，请稍后重试或切换其他中转/模型；本地纯离线识别不受影响）。"
+                        f"接口响应超时（>{req_timeout[1]}s，服务商当前高峰排队较慢，请稍后重试或切换其他中转/模型）。"
                     ) from exc
                 raise
             finally:
@@ -876,7 +876,7 @@ def hybrid_rerank_local_with_vlm(
 
 
 # ---------------------------------------------------------------------------
-# Civitai REST API Retrieval + Concurrent Preview Fetch + Local CSD Rerank
+# Civitai REST API Retrieval + Concurrent Preview Fetch + Pure-PIL Tone Rerank
 # ---------------------------------------------------------------------------
 
 def _resize_civitai_url(url: str, width: int = 384) -> str:
@@ -912,6 +912,7 @@ def _fetch_civitai_candidates(
     base_model: str = "Krea 2",
     limit_per_kw: int = 10,
     max_total_candidates: int = 18,
+    base_models_list: Optional[Sequence[str]] = None,
 ) -> List[Dict[str, Any]]:
     cfg = config_manager.load_raw_config()
     proxies = config_manager.get_requests_proxies(cfg)
@@ -923,89 +924,102 @@ def _fetch_civitai_candidates(
         headers["Authorization"] = f"Bearer {civ_key}"
 
     dedup: Dict[int, Dict[str, Any]] = {}
-    bm = (base_model or "").strip()
+    if base_models_list is not None:
+        query_bases = [str(b).strip() for b in base_models_list if str(b).strip() and str(b).strip().lower() != "all"]
+    else:
+        bm_s = (base_model or "").strip()
+        query_bases = [bm_s] if (bm_s and bm_s.lower() != "all") else []
+    allowed_low = {b.lower() for b in query_bases}
+    strict_base = len(allowed_low) > 0
 
     for kw in keywords:
         q = str(kw or "").strip()
         if not q:
             continue
-        # IMPORTANT Civitai API constraint: NEVER pass `page` when `query` is present!
-        params: Dict[str, Any] = {
-            "types": "LORA",
-            "query": q,
-            "sort": "Most Downloaded",
-            "limit": min(max(int(limit_per_kw), 1), 20),
-            "primaryFileOnly": "true",
-        }
-        if not allow_soft:
-            params["nsfw"] = "false"
-        if bm and bm.lower() != "all":
-            params["baseModels"] = bm
-
-        try:
-            r = requests.get(CIVITAI_MODELS_API, params=params, headers=headers, proxies=proxies, timeout=20)
-            if r.status_code != 200:
-                continue
-            items = (r.json() or {}).get("items") or []
-        except Exception:
-            continue
-
-        for m in items:
-            if not isinstance(m, dict):
-                continue
-            # Filter out obvious character/celebrity models when tags explicitly mark character-only
-            tags_low = {str(t).lower() for t in (m.get("tags") or [])}
-            if "character" in tags_low and "style" not in tags_low and "concept" not in tags_low:
-                continue
-
-            versions = m.get("modelVersions") or []
-            if not versions:
-                continue
-            # Prefer a version matching requested base_model if specified
-            chosen_ver = None
-            if bm and bm.lower() != "all":
-                for v in versions:
-                    if str(v.get("baseModel") or "").lower() == bm.lower():
-                        chosen_ver = v
-                        break
-            if chosen_ver is None:
-                chosen_ver = versions[0]
-
-            vid = int(chosen_ver.get("id") or 0)
-            if not vid or vid in dedup:
-                continue
-
-            preview_urls = _pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=2)
-            if not preview_urls:
-                continue
-
-            files = chosen_ver.get("files") or []
-            dl_url = ""
-            file_size_mb = 0.0
-            for f in files:
-                if f.get("primary") or f.get("type") == "Model":
-                    dl_url = str(f.get("downloadUrl") or "")
-                    file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
-                    break
-            if not dl_url:
-                dl_url = f"https://civitai.com/api/download/models/{vid}"
-
-            mid = int(m.get("id") or 0)
-            tw = [str(w).strip() for w in (chosen_ver.get("trainedWords") or []) if str(w).strip()][:5]
-            dedup[vid] = {
-                "model_id": mid,
-                "version_id": vid,
-                "name": str(m.get("name") or f"Model {mid}"),
-                "version_name": str(chosen_ver.get("name") or ""),
-                "base_model": str(chosen_ver.get("baseModel") or ""),
-                "trained_words": tw,
-                "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
-                "size_mb": file_size_mb,
-                "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
-                "download_url": dl_url,
-                "preview_urls": preview_urls,
-                "matched_query": q,
+        bases_to_call: List[Optional[str]] = list(query_bases) if strict_base else [None]
+        for req_bm in bases_to_call:
+            # IMPORTANT Civitai API constraint: NEVER pass `page` when `query` is present!
+            params: Dict[str, Any] = {
+                "types": "LORA",
+                "query": q,
+                "sort": "Most Downloaded",
+                "limit": min(max(int(limit_per_kw), 1), 20),
+                "primaryFileOnly": "true",
             }
+            if not allow_soft:
+                params["nsfw"] = "false"
+            if req_bm:
+                params["baseModels"] = req_bm
+
+            try:
+                r = requests.get(CIVITAI_MODELS_API, params=params, headers=headers, proxies=proxies, timeout=20)
+                if r.status_code != 200:
+                    continue
+                items = (r.json() or {}).get("items") or []
+            except Exception:
+                continue
+
+            for m in items:
+                if not isinstance(m, dict):
+                    continue
+                # Filter out obvious character/celebrity models when tags explicitly mark character-only
+                tags_low = {str(t).lower() for t in (m.get("tags") or [])}
+                if "character" in tags_low and "style" not in tags_low and "concept" not in tags_low:
+                    continue
+
+                versions = m.get("modelVersions") or []
+                if not versions:
+                    continue
+                # STRICT base-model version match: NEVER pick an incompatible baseModel version!
+                chosen_ver = None
+                if strict_base:
+                    for v in versions:
+                        vbm = str(v.get("baseModel") or "").strip().lower()
+                        if vbm in allowed_low:
+                            chosen_ver = v
+                            break
+                    if chosen_ver is None:
+                        continue
+                else:
+                    chosen_ver = versions[0]
+
+                vid = int(chosen_ver.get("id") or 0)
+                if not vid or vid in dedup:
+                    continue
+
+                preview_urls = _pick_sfw_preview_urls(chosen_ver.get("images") or [], max_imgs=2)
+                if not preview_urls:
+                    continue
+
+                files = chosen_ver.get("files") or []
+                dl_url = ""
+                file_size_mb = 0.0
+                for f in files:
+                    if f.get("primary") or f.get("type") == "Model":
+                        dl_url = str(f.get("downloadUrl") or "")
+                        file_size_mb = round(float(f.get("sizeKB") or 0.0) / 1024.0, 1)
+                        break
+                if not dl_url:
+                    dl_url = f"https://civitai.com/api/download/models/{vid}"
+
+                mid = int(m.get("id") or 0)
+                tw = [str(w).strip() for w in (chosen_ver.get("trainedWords") or []) if str(w).strip()][:5]
+                dedup[vid] = {
+                    "model_id": mid,
+                    "version_id": vid,
+                    "name": str(m.get("name") or f"Model {mid}"),
+                    "version_name": str(chosen_ver.get("name") or ""),
+                    "base_model": str(chosen_ver.get("baseModel") or ""),
+                    "trained_words": tw,
+                    "downloads": int(((m.get("stats") or {}).get("downloadCount")) or 0),
+                    "size_mb": file_size_mb,
+                    "civitai_url": f"https://civitai.com/models/{mid}?modelVersionId={vid}",
+                    "download_url": dl_url,
+                    "preview_urls": preview_urls,
+                    "matched_query": q,
+                }
+                if len(dedup) >= max_total_candidates:
+                    break
             if len(dedup) >= max_total_candidates:
                 break
         if len(dedup) >= max_total_candidates:
@@ -1032,22 +1046,62 @@ def search_and_rerank_civitai(
     base_model: str = "Krea 2",
     top_k: int = 5,
     style_prompt: str = "",
+    base_models_list: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Search Civitai for candidate style LoRAs matching `keywords` & `base_model`,
+    Search Civitai for candidate style LoRAs STRICTLY matching `base_models_list` / `base_model`,
     download up to 2 previews concurrently per LoRA, and rank Top-K using fast pure-PIL
     color/tone harmony + Civitai download popularity (0 local vision weights, 0 VRAM).
+    NEVER mixes incompatible base-model LoRAs when a specific base model is chosen!
     """
     t0 = time.perf_counter()
-    cands = _fetch_civitai_candidates(keywords, base_model=base_model, limit_per_kw=10, max_total_candidates=18)
+    cands = _fetch_civitai_candidates(
+        keywords,
+        base_model=base_model,
+        limit_per_kw=10,
+        max_total_candidates=18,
+        base_models_list=base_models_list,
+    )
 
-    fallback_note = ""
-    if not cands and base_model and base_model.lower() != "all":
-        cands = _fetch_civitai_candidates(keywords, base_model="All", limit_per_kw=10, max_total_candidates=15)
-        if cands:
-            fallback_note = f"（底模 '{base_model}' 暂无直接结果，已自动放宽到全底模检索供参考）"
+    # If specific multi-word keywords returned few strict matches on a newer base model (e.g. MOSS Image),
+    # broaden the STYLE keywords while STAYING STRICTLY LOCKED to the chosen base model!
+    broad_note = ""
+    strict_active = (
+        bool(base_models_list)
+        if base_models_list is not None
+        else bool(base_model and base_model.lower() != "all")
+    )
+    if len(cands) < 3 and strict_active:
+        broader_kws: List[str] = []
+        for kw in keywords:
+            for w in re.split(r"[\s/_-]+", str(kw or "")):
+                wl = w.strip().lower()
+                if len(wl) >= 4 and wl not in broader_kws and wl not in ("style", "lora", "art"):
+                    broader_kws.append(wl)
+        for fallback_kw in ("anime", "illustration", "style", "lighting"):
+            if fallback_kw not in broader_kws:
+                broader_kws.append(fallback_kw)
+        more = _fetch_civitai_candidates(
+            broader_kws[:4],
+            base_model=base_model,
+            limit_per_kw=10,
+            max_total_candidates=18,
+            base_models_list=base_models_list,
+        )
+        seen_vids = {c["version_id"] for c in cands}
+        for item in more:
+            if item["version_id"] not in seen_vids:
+                cands.append(item)
+                seen_vids.add(item["version_id"])
+        if more:
+            broad_note = f"（已严格锁定底模「{base_model}」并放宽画风词检索）"
 
     if not cands:
+        strict_msg = (
+            f"C 站暂未检索到严格适配「{base_model}」底模的画风 LoRA（已严格拦截不兼容的其他底模，避免下载后报错无法加载；请点下方平台直链检索）。"
+            if strict_active
+            else f"【C 站在线推荐】关键词 {list(keywords)} 未检索到可用风格 LoRA。"
+        )
         return {
             "ok": True,
             "keywords": list(keywords),
@@ -1055,8 +1109,7 @@ def search_and_rerank_civitai(
             "style_prompt": style_prompt,
             "results": [],
             "elapsed_sec": round(time.perf_counter() - t0, 2),
-            "report": f"【C 站在线推荐】关键词 {list(keywords)}（底模：{base_model}）未检索到可用风格 LoRA。"
-                      + (f"\n备用纯画风提示词：{style_prompt}" if style_prompt else ""),
+            "report": strict_msg + (f"\n备用纯画风提示词：{style_prompt}" if style_prompt else ""),
         }
 
     cfg = config_manager.load_raw_config()
@@ -1098,7 +1151,7 @@ def search_and_rerank_civitai(
 
     elapsed = round(time.perf_counter() - t0, 2)
     lines = [
-        f"【C 站在线风格推荐 Top {len(ranked)}】底模：{base_model}{fallback_note}｜关键词：{', '.join(keywords)}｜耗时 {elapsed}s",
+        f"【C 站在线风格推荐 Top {len(ranked)}】严格锁定底模：{base_model}{broad_note}｜关键词：{', '.join(keywords)}｜耗时 {elapsed}s",
     ]
     if style_prompt:
         lines.append(f"VLM 拆解纯画风词：{style_prompt}")
@@ -1152,6 +1205,7 @@ def run_online_pipeline(
     vlm_meta: Dict[str, Any] = {}
     base_spec = config_manager.resolve_base_model_spec(base_model or civitai_base_model, custom_base_model)
     civ_base = str(base_spec.get("civitai_base") or "All")
+    civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
     base_disp = str(base_spec.get("display_name") or civ_base)
 
     # 1) Optional manual keyword override (works even without VLM API key!)
@@ -1162,8 +1216,10 @@ def run_online_pipeline(
             keywords=manual_kws[:4],
             base_model=civ_base,
             top_k=5,
+            base_models_list=civ_bases,
         )
         civitai_res["triggered"] = True
+        civitai_res["base_model"] = base_disp
         civitai_res["search_links"] = build_platform_search_links(manual_kws[:4], base_spec)
         return updated_local, civitai_res
 
@@ -1257,13 +1313,14 @@ def run_online_pipeline(
             base_model=civ_base,
             top_k=5,
             style_prompt=style_prompt,
+            base_models_list=civ_bases,
         )
         civitai_res["triggered"] = True
         civitai_res["base_model"] = base_disp
         civitai_res["search_links"] = extra_links
         if base_spec.get("extra_search_platforms"):
             civitai_res["platform_note"] = (
-                f"当前底模为 {base_disp}：除下方 C 站参考模型外，建议优先点 HuggingFace / LiblibAI 直搜 {base_disp} 专用 LoRA。"
+                f"已严格锁定「{base_disp}」底模检索（绝不混入 Krea 2 / SDXL / Illustrious 不兼容模型）；也可点下方 HuggingFace / LiblibAI 补充搜索。"
             )
         return updated_local, civitai_res
     except Exception as e:

@@ -40,8 +40,9 @@ import requests
 from PIL import Image
 
 try:
-    from . import civitai_fallback, config_manager, style_engine
+    from . import builtin_characters, civitai_fallback, config_manager, style_engine
 except ImportError:
+    import builtin_characters  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
     import style_engine  # type: ignore
@@ -602,11 +603,11 @@ def _search_civitai_character_loras(
     queries: Sequence[str],
     base_model: str = "Krea 2",
     top_k: int = 3,
+    base_models_list: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """
-    Search Civitai REST API for character LoRAs.
-    Tries requested `base_model` first; if empty, falls back to `All` base models so the user
-    still gets actionable Civitai links and can see which base models are available.
+    Search Civitai REST API for character LoRAs STRICTLY matching the requested base model(s).
+    NEVER returns incompatible base-model versions (e.g. Krea 2 / SD 1.5 / Pony under MOSS Image).
     """
     cfg = config_manager.load_raw_config()
     proxies = config_manager.get_requests_proxies(cfg)
@@ -617,14 +618,22 @@ def _search_civitai_character_loras(
     if civ_key:
         headers["Authorization"] = f"Bearer {civ_key}"
 
-    bm = (base_model or "").strip()
+    if base_models_list is not None:
+        query_bases = [str(b).strip() for b in base_models_list if str(b).strip() and str(b).strip().lower() != "all"]
+    else:
+        bm = (base_model or "").strip()
+        query_bases = [bm] if (bm and bm.lower() != "all") else []
+    allowed_low = {b.lower() for b in query_bases}
+    strict_base = len(allowed_low) > 0
 
-    def _run_search(target_bm: str) -> List[Dict[str, Any]]:
-        dedup: Dict[int, Dict[str, Any]] = {}
-        for kw in queries[:2]:
-            q = str(kw or "").strip()
-            if not q:
-                continue
+    dedup: Dict[int, Dict[str, Any]] = {}
+    bases_to_call: List[Optional[str]] = list(query_bases) if strict_base else [None]
+
+    for kw in queries[:2]:
+        q = str(kw or "").strip()
+        if not q:
+            continue
+        for req_bm in bases_to_call:
             params: Dict[str, Any] = {
                 "types": "LORA",
                 "query": q,
@@ -634,8 +643,8 @@ def _search_civitai_character_loras(
             }
             if not allow_soft:
                 params["nsfw"] = "false"
-            if target_bm and target_bm.lower() != "all":
-                params["baseModels"] = target_bm
+            if req_bm:
+                params["baseModels"] = req_bm
             try:
                 r = requests.get(
                     civitai_fallback.CIVITAI_MODELS_API,
@@ -657,12 +666,14 @@ def _search_civitai_character_loras(
                 if not versions:
                     continue
                 chosen_ver = None
-                if target_bm and target_bm.lower() != "all":
+                if strict_base:
                     for v in versions:
-                        if str(v.get("baseModel") or "").lower() == target_bm.lower():
+                        if str(v.get("baseModel") or "").strip().lower() in allowed_low:
                             chosen_ver = v
                             break
-                if chosen_ver is None:
+                    if chosen_ver is None:
+                        continue
+                else:
                     chosen_ver = versions[0]
 
                 vid = int(chosen_ver.get("id") or 0)
@@ -706,18 +717,14 @@ def _search_civitai_character_loras(
                     break
             if len(dedup) >= top_k:
                 break
-        ranked = sorted(dedup.values(), key=lambda x: -x["downloads"])
-        return ranked[:top_k]
+        if len(dedup) >= top_k:
+            break
 
-    used_fallback = False
-    found = _run_search(bm)
-    if not found and bm and bm.lower() != "all":
-        found = _run_search("All")
-        used_fallback = True
+    ranked = sorted(dedup.values(), key=lambda x: -x["downloads"])[:top_k]
     return {
-        "results": found,
-        "base_model_used": "All" if used_fallback else (bm or "All"),
-        "fallback_to_all": used_fallback,
+        "results": ranked,
+        "base_model_used": " / ".join(query_bases) if query_bases else "All",
+        "fallback_to_all": False,
     }
 
 
@@ -741,10 +748,29 @@ def _finalize_character_entry(
     q_list: List[str],
     matched_local: Optional[Dict[str, Any]],
     civitai_base_model: str,
+    force_civitai: bool = False,
 ) -> Dict[str, Any]:
     base_spec = config_manager.resolve_base_model_spec(civitai_base_model)
     civ_base = str(base_spec.get("civitai_base") or "All")
     base_disp = str(base_spec.get("display_name") or civ_base)
+
+    # Check curated Tier-S native-strong built-in character roster
+    builtin_hit = builtin_characters.match_builtin_character(
+        name_zh=name_zh,
+        name_en=name_en,
+        aliases=aliases,
+        franchise_zh=fran_zh,
+        franchise_en=fran_en,
+    )
+    if builtin_hit is not None:
+        if not name_zh:
+            name_zh = builtin_hit["name_zh"]
+        if not name_en:
+            name_en = builtin_hit["name_en"]
+        if not fran_zh:
+            fran_zh = builtin_hit["franchise_zh"]
+        if not fran_en:
+            fran_en = builtin_hit["franchise_en"]
 
     if not q_list:
         if name_en and fran_en:
@@ -764,9 +790,14 @@ def _finalize_character_entry(
         hf_q = f"{base_disp} {civ_q} lora".strip()
         search_links["huggingface_search"] = f"https://huggingface.co/models?search={urllib.parse.quote(hf_q)}"
 
-    nai_tag = _build_danbooru_character_tag(name_en, fran_en)
+    nai_tag = (
+        builtin_hit["danbooru_tag"]
+        if builtin_hit is not None
+        else _build_danbooru_character_tag(name_en, fran_en)
+    )
     civitai_downloads: List[Dict[str, Any]] = []
     civ_note = ""
+    builtin_payload: Optional[Dict[str, Any]] = None
 
     if base_spec.get("mode") == "nai_prompt":
         status = "nai_tag"
@@ -775,20 +806,60 @@ def _finalize_character_entry(
             if nai_tag
             else "NAI 模式无需本地角色 LoRA，请直接在提示词中描述该角色外貌与作品名。"
         )
-    elif matched_local is not None:
+    elif matched_local is not None and not force_civitai:
         matched_local["strength_model"] = rec_w
         matched_local["strength_clip"] = rec_w
         status = "found_local"
+    elif builtin_hit is not None and not force_civitai:
+        status = "builtin_native"
+        bid = str(base_spec.get("id") or "krea2")
+        fid = str(builtin_hit.get("fidelity") or "high")
+        fid_lbl = str(builtin_hit.get("fidelity_label") or ("中度还原" if fid == "medium" else "高度还原"))
+        builtin_payload = {
+            "id": builtin_hit["id"],
+            "name_zh": builtin_hit["name_zh"],
+            "name_en": builtin_hit["name_en"],
+            "franchise_zh": builtin_hit["franchise_zh"],
+            "franchise_en": builtin_hit["franchise_en"],
+            "fidelity": fid,
+            "fidelity_label": fid_lbl,
+            "danbooru_tag": builtin_hit["danbooru_tag"],
+            "hair_eye_lock": builtin_hit["hair_eye_lock"],
+            "identity_anchor": builtin_hit["identity_anchor"],
+            "canonical_outfit": builtin_hit["canonical_outfit"],
+            "prompt_with_outfit": builtin_characters.format_character_prompt(
+                builtin_hit, base_model=bid, include_outfit=True
+            ),
+            "prompt_identity_only": builtin_characters.format_character_prompt(
+                builtin_hit, base_model=bid, include_outfit=False
+            ),
+        }
+        if fid == "medium":
+            civ_note = (
+                f"🟡 命中内置【中度还原】角色库（{base_disp} 靠精修身份锚点可免 LoRA 出图；"
+                "若追求 95%+ 极致还原或复杂官服细节，建议点下方「🌐 搜 C 站 LoRA」补充下载）。"
+            )
+        else:
+            civ_note = (
+                f"🟢 命中内置【高度还原】角色库（{base_disp} 原生识别极强），免角色 LoRA 即可稳定高还原"
+                "（默认带原作服装，取消勾选可自由换装；如需极致精修也可点下方搜 C 站 LoRA）。"
+            )
     else:
         status = "missing_local"
-        civ_search = _search_civitai_character_loras(q_list, base_model=civ_base, top_k=3)
+        civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
+        civ_search = _search_civitai_character_loras(
+            q_list,
+            base_model=civ_base,
+            top_k=3,
+            base_models_list=civ_bases,
+        )
         civitai_downloads = civ_search["results"]
-        if civ_search["fallback_to_all"] and civitai_downloads:
-            civ_note = f"C 站暂无 {base_disp} 底模版本，以下为全底模热门下载（可点下方平台直搜最新模型）："
-        elif civitai_downloads:
-            civ_note = f"C 站检索到 {len(civitai_downloads)} 个 {civ_search['base_model_used']} 下载源："
+        if civitai_downloads:
+            civ_note = f"内置强识别库未收录该角色，C 站严格检索到 {len(civitai_downloads)} 个适配「{civ_search['base_model_used']}」的直链下载源："
+        elif civ_bases:
+            civ_note = f"内置强识别库未收录，且 C 站暂未收录严格适配「{base_disp}」底模的该角色 LoRA（已拦截不兼容底模防报错；可点下方直搜最新模型）："
         else:
-            civ_note = f"C 站暂未直接搜到该角色的 {base_disp} LoRA，请点下方链接直达搜索："
+            civ_note = "内置强识别库未收录，且 C 站暂未直接搜到该角色 LoRA，请点下方链接直达搜索："
 
     return {
         "name_zh": name_zh,
@@ -800,6 +871,7 @@ def _finalize_character_entry(
         "reason": reason,
         "status": status,
         "local_lora": matched_local,
+        "builtin_char": builtin_payload,
         "civitai_note": civ_note,
         "civitai_downloads": civitai_downloads,
         "search_links": search_links,
@@ -1070,9 +1142,20 @@ def identify_and_match_characters(
                 item["conf"], item["reason"], item["rec_w"], item["q_list"], None, civitai_base_model,
             )
             out_chars.append(entry)
-            report_lines.append(
-                f"🔍 识别到角色：{item['name_zh'] or item['name_en']}（{item['fran_zh'] or item['fran_en']}，置信度 {item['conf']}%）— 本地暂无，已生成下载链接"
-            )
+            if entry["status"] == "builtin_native":
+                fl = (entry.get("builtin_char") or {}).get("fidelity_label", "高度还原")
+                ico = "🟡" if (entry.get("builtin_char") or {}).get("fidelity") == "medium" else "🟢"
+                report_lines.append(
+                    f"{ico} 命中内置【{fl}】角色：{entry['name_zh'] or entry['name_en']}（{entry['franchise_zh'] or entry['franchise_en']}，置信度 {item['conf']}%）— 免 LoRA 写入精修身份锚点"
+                )
+            elif entry["status"] == "nai_tag":
+                report_lines.append(
+                    f"✨ 识别到 NAI 角色标签：{entry['name_zh'] or entry['name_en']} → {entry['nai_tag']}"
+                )
+            else:
+                report_lines.append(
+                    f"🔍 识别到角色：{item['name_zh'] or item['name_en']}（{item['fran_zh'] or item['fran_en']}，置信度 {item['conf']}%）— 本地与内置库均无，已生成 C 站直链下载"
+                )
 
     return {
         "ok": True,
@@ -1089,10 +1172,13 @@ def lookup_character_by_name(
     civitai_base_model: str = "Krea 2",
     character_subfolders: str = "",
     provider_override: Optional[str] = None,
+    force_civitai: bool = False,
 ) -> Dict[str, Any]:
     """
-    Manual 1-click character correction / lookup by name (works offline for direct local hits,
-    and uses fast text LLM + Civitai/Liblib when needed).
+    Manual 1-click character lookup / built-in picker:
+      1) Local character LoRA (0 Token instant hit)
+      2) Curated Built-in Krea 2 native-strong character library (0 Token instant hit, unless `force_civitai=True`)
+      3) Unknown / niche / new character -> fast text LLM normalization + strict Civitai direct download links
     """
     t0 = time.perf_counter()
     q = (user_query or "").strip()
@@ -1110,10 +1196,21 @@ def lookup_character_by_name(
     fran_en = ""
     q_list: List[str] = []
 
-    matched_local = _deterministic_match_local(name_zh, name_en, aliases, local_chars)
+    # Fast 0-token built-in ID or name hit first (also populates official English/Chinese aliases for local LoRA matching!)
+    direct_builtin = builtin_characters.get_character_by_id(q) or builtin_characters.match_builtin_character(
+        name_zh=name_zh, name_en=name_en, aliases=aliases
+    )
+    if direct_builtin is not None:
+        name_zh = direct_builtin["name_zh"]
+        name_en = direct_builtin["name_en"]
+        fran_zh = direct_builtin["franchise_zh"]
+        fran_en = direct_builtin["franchise_en"]
+        aliases = list(dict.fromkeys([q, name_zh, name_en] + list(direct_builtin.get("aliases") or [])))
 
-    # Normalize name & check aliases via fast text-only LLM (if API available)
-    if matched_local is None or not name_en:
+    matched_local = None if force_civitai else _deterministic_match_local(name_zh, name_en, aliases, local_chars)
+
+    # Normalize name & check aliases via fast text-only LLM ONLY when neither local nor built-in matched (saves 100% tokens!)
+    if matched_local is None and direct_builtin is None:
         try:
             prompt = _MANUAL_NAME_NORMALIZE_PROMPT.format(
                 user_query=q,
@@ -1134,16 +1231,16 @@ def lookup_character_by_name(
             fran_zh = str(parsed.get("franchise_zh") or "").strip()
             fran_en = str(parsed.get("franchise_en") or "").strip()
             q_list = [str(x).strip() for x in (parsed.get("search_queries") or []) if str(x).strip()]
-            if matched_local is None:
+            if not force_civitai:
                 matched_local = _deterministic_match_local(name_zh, name_en, aliases, local_chars)
-            if matched_local is None:
-                raw_mid = parsed.get("matched_local_id")
-                if raw_mid is not None and str(raw_mid).strip().lower() not in ("", "null", "none"):
-                    m_num = re.search(r"\d+", str(raw_mid))
-                    if m_num:
-                        idx1 = int(m_num.group(0))
-                        if 1 <= idx1 <= len(local_chars):
-                            matched_local = dict(local_chars[idx1 - 1])
+                if matched_local is None:
+                    raw_mid = parsed.get("matched_local_id")
+                    if raw_mid is not None and str(raw_mid).strip().lower() not in ("", "null", "none"):
+                        m_num = re.search(r"\d+", str(raw_mid))
+                        if m_num:
+                            idx1 = int(m_num.group(0))
+                            if 1 <= idx1 <= len(local_chars):
+                                matched_local = dict(local_chars[idx1 - 1])
         except Exception:
             pass
 
@@ -1154,17 +1251,24 @@ def lookup_character_by_name(
         fran_zh,
         fran_en,
         100,
-        f"手动指定角色：{q}",
+        f"指定角色：{name_zh or q}",
         0.85,
         q_list,
         matched_local,
         civitai_base_model,
+        force_civitai=force_civitai,
     )
-    rep = (
-        f"✅ 手动命中本地角色：{entry['name_zh'] or entry['name_en']} → {entry['local_lora']['rel_path']}"
-        if entry["status"] == "found_local" and entry["local_lora"]
-        else f"🔍 本地暂无「{entry['name_zh'] or entry['name_en']}」，已生成 C 站 / Liblib 下载链接"
-    )
+    if entry["status"] == "found_local" and entry["local_lora"]:
+        rep = f"✅ 命中本地角色 LoRA：{entry['name_zh'] or entry['name_en']} → {entry['local_lora']['rel_path']}"
+    elif entry["status"] == "builtin_native":
+        bc = entry.get("builtin_char") or {}
+        fl = bc.get("fidelity_label", "高度还原")
+        ico = "🟡" if bc.get("fidelity") == "medium" else "🟢"
+        rep = f"{ico} 命中内置【{fl}】角色：{entry['name_zh'] or entry['name_en']}（免 LoRA，勾选即可一键写入提示词）"
+    elif entry["status"] == "nai_tag":
+        rep = f"✨ NAI 原生角色标签：{entry['name_zh'] or entry['name_en']} → {entry['nai_tag']}"
+    else:
+        rep = f"🔍 本地与内置强识别库均无「{entry['name_zh'] or entry['name_en']}」，已为您检索 C 站直链下载"
     return {
         "ok": True,
         "has_known_character": True,

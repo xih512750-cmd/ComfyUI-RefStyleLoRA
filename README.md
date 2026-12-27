@@ -8,52 +8,56 @@
 
 # 🎨 ComfyUI-RefStyleLoRA
 
-> **零权重下载 · 零显存占用 · 多底模自选 ComfyUI 极简参考图工作台**：支持 **Krea 2 / MOSS-Image / NAI (NovelAI V4/V4.5) / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / 自定义底模** · 在线六维视觉画风审查 · NAI 画师串直出 · 跨底模防串库 · 全主流角色识别找链 · 一体化提示词工坊 · **全套一键写入当前画布**。
+> **纯在线轻量架构 · 免装额外模型 · 0 显存占用 · ComfyUI 多底模参考图工作台**：支持 **Krea 2 / MOSS-Image / NAI (NovelAI V4/V4.5) / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / 自定义底模** · 在线六维画风审查 · **可视化画面比例画布真联动** · **136 位内置双档位角色库 + 三级联动找链** · 一体化提示词工坊 · **LoRA + 提示词 + 画幅全套一键写入画布**。
 
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-%3E%3D0.3.0-blue)](https://github.com/comfyanonymous/ComfyUI)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Multi-Base](https://img.shields.io/badge/Base%20Models-Krea2%20%7C%20MOSS%20%7C%20NAI%20%7C%20IL%20%7C%20Flux%20%7C%20SDXL-purple)]()
-[![Zero Local Weights](https://img.shields.io/badge/Vision%20Weights-0%20MB%20%2F%200%20VRAM-brightgreen)]()
+[![Pure Online](https://img.shields.io/badge/Architecture-Pure%20Online%20%7C%200%20VRAM-brightgreen)]()
 [![Deps](https://img.shields.io/badge/Extra%20Deps-requests%20only-brightgreen)]()
 
 ---
 
-## ✨ 核心特性（v1.2 多底模极简在线版）
+## ✨ 核心特性（v1.4 纯在线多底模可视化版）
 
-### 1. 多底模自选体系 · 跨底模防串库 · NAI 画师串直出
-- **11 大主流底模预设 + 自定义底模**：侧边栏参考图下方一行「🎯 目标底模」即可自由切换 **`Krea 2`、`MOSS-Image`、`NAI (NovelAI V4/V4.5)`、`Illustrious`、`NoobAI`、`Pony`、`Flux.1 D`、`SDXL 1.0`、`Z-Image / Qwen`、`SD 1.5`、`All`** 或手填任意自定义底模（如 `HiDream` / `Chroma` / `Lumina 2`）。
-- **智能防串库隔离**：结合 `.safetensors` 头部元数据（`ss_base_model_version` / `modelspec.architecture` 等）、sidecar `baseModel` 与路径关键词自动识别底模并分档案缓存，杜绝跨底模错挂；`ComfyUI-Krea2-LoRA-Catalog` 图鉴联动严格仅在 `Krea 2` 下生效。
+### 1. 纯在线轻量架构 · 免装任何额外模型 · 0 显存占用
+- **开箱即用，无需下载任何视觉模型**：全程通过在线视觉 API 识图分析，不加载额外 PyTorch 视觉网络，**扫库与识别全程 0 显存占用**，8G 显存环境零负担。
+- **毫秒级增量扫库**：基于文件指纹（大小 + 首尾 64KB SHA256）建立轻量纯 JSON 索引，新增/改名/删除 LoRA 秒级刷新。
+
+### 2. 多底模自选体系 · 严格防串库 · NAI 画师串直出
+- **11 大主流底模预设 + 自定义底模**：侧边栏参考图下方一行「🎯 目标底模」即可自由切换 **`Krea 2`、`MOSS-Image`、`NAI (NovelAI V4/V4.5)`、`Illustrious`、`NoobAI`、`Pony`、`Flux.1 D`、`SDXL 1.0`、`Z-Image / Qwen`、`SD 1.5`、`All`**，或手填任意自定义底模（如 `HiDream` / `Chroma` / `Lumina 2`）。
+- **严格防串库隔离**：结合 `.safetensors` 头部架构、**张量键指纹**（无元数据裸文件也能精准识别）、sidecar `baseModel` 与路径关键词分底模建库防串库；`ComfyUI-Krea2-LoRA-Catalog` 图鉴联动严格仅在 `Krea 2` 下生效。
 - **分底模专属输出与提示词工坊自动联动**：
   - **`NAI (NovelAI V4/V4.5)`**：免本地 LoRA，直接输出 **NAI 画师串（`artist:` / `num::...::` / `{}` 语法）+ Danbooru 风格标签 + 自适应负面词 + 角色原生标签**，一键复制或送入工坊；
-  - **`MOSS-Image`**：支持本地 MOSS LoRA 匹配 + **MOSS 官方结构标签**（`Quality -> Score -> Meta -> Year -> Character -> Series -> @artist -> General`）+ **HuggingFace / LiblibAI / Civitai** 多平台搜链；
-  - **`Krea 2` / `Flux.1 D` / `Z-Image`**：自动切自然英文提示词；**`Illustrious` / `NoobAI` / `Pony` / `SDXL` / `SD 1.5`**：自动切 Danbooru 标签并按对应底模精准过滤 C 站检索。
-
-### 2. 零本地视觉模型 · 0 MB 下载 · 0 显存占用
-- **彻底免装本地视觉权重**：不再需要下载 610MB 的 CSD 编码器，不加载任何本地 PyTorch 视觉网络，**扫描与识别全程 0 显存占用**，8G 显存环境零压力。
-- **毫秒级增量扫库**：基于文件指纹（大小 + 首尾 64KB SHA256）建立纯 JSON 索引，新增/改名/删除 LoRA 秒级刷新。
+  - **`MOSS-Image`**：C 站严格锁定官方 **`MOSS Image`** 底模（绝不混入 Krea 2 / SDXL），提示词工坊默认 **MOSS 结构标签 + 自然语言混合格式**，并附带 HuggingFace / LiblibAI / Civitai 多平台搜链；
+  - **`Krea 2` / `Flux.1 D` / `Z-Image`**：自动切自然英文提示词（`Z-Image / Qwen` 严格锁定 `ZImageTurbo` / `ZImageBase` / `Qwen`）；**`Illustrious` / `NoobAI` / `Pony` / `SDXL` / `SD 1.5`**：自动切 Danbooru 标签并按对应底模精准过滤 C 站检索。
 
 ### 3. 在线六维视觉画风审查（最高准确度）
-- **多视觉模型即插即用**：默认推荐 **DeepSeek 官方（`deepseek-flash`，高度思考模式）**，同时内置 **Google Gemini 官方（`gemini-2.5-flash` / `pro`）**、**DSH / 第三方 OpenAI 兼容中转**、**硅基流动**、**智谱** 与 **本地 Ollama**。
+- **主流视觉 API 即插即用**：默认推荐 **DeepSeek 官方（`deepseek-flash`，高度思考模式）**，同时内置 **Google Gemini 官方（`gemini-2.5-flash` / `pro`）**、**DSH / 第三方 OpenAI 兼容中转**、**硅基流动**、**智谱** 及自定义 OpenAI 兼容接口。
 - **六维美术拆解 + 自然配比**：将参考图与本地 16 宫格候选拼图 + 全库 `L01..LN` 清单交由视觉模型统一审查，从 **光影 · 色彩 · 笔触 · 画风 · 阴影 · 材质** 6 个维度拆解后，只挑高匹配项并给出自然实用的权重（默认 `4槽防打架`、上限不凑数不拉满）。
-- **低成本高透明**：国内模型默认优先直连绕过代理卡顿，单次高度思考画风 + 角色识别约 **0.02 元人民币左右**，侧边栏实时统计单次与累计 Token 消耗。
-- **C 站 / 多平台自动补货兜底**：当本地画风库覆盖不足或本地暂无该底模 LoRA 时，照常输出完整六维画风拆解，并自动检索 Civitai Top 5（MOSS / Z-Image / 自定义底模同步提供 HuggingFace 与 LiblibAI 搜链）。
+- **低成本高透明**：国内主流 API 默认优先直连绕过代理卡顿，单次高度思考画风 + 角色识别约 **0.02 元人民币左右**，侧边栏实时统计单次与累计 Token 消耗。
+- **C 站 / 多平台严格同底模补货**：当本地画风库覆盖不足或暂无该底模 LoRA 时，照常输出完整六维画风拆解，并严格锁定当前底模检索 Civitai Top 5（附带预览图、触发词与直链下载）。
 
 ### 4. 四级自动联动兜底（裸 `.safetensors` 也能认！）
 扫描本地 `ComfyUI/models/loras/` 时按以下顺序自动补全封面图与中文画风说明：
 1. **同目录原生文件**：自动读取同名 `.preview.png/.jpg/.webp`、`.info`、`.civitai.info`、`.rgthree-info.json`、`.note.txt` 与内嵌缩略图；
-2. **自动联动图鉴插件（仅 `Krea 2` 生效 · 零硬依赖）**：若选中 `Krea 2` 且同级安装了 `ComfyUI-Krea2-LoRA-Catalog`，自动借用其 48 张高清封面、中文名称、触发词、分类槽位与画风说明——哪怕只下了裸 `.safetensors` 丢在任意目录也能完整识别（未装图鉴或切换其他底模时静默跳过）；
+2. **自动联动图鉴插件（仅 `Krea 2` 生效 · 零硬依赖）**：若选中 `Krea 2` 且同级安装了 `ComfyUI-Krea2-LoRA-Catalog`，自动借用其 48 张高清封面、中文名称、触发词、分类槽位与画风说明——哪怕只放了裸 `.safetensors` 也能完整识别（未装图鉴或切换其他底模时静默跳过）；
 3. **元数据封面兜底**：支持从 `.rgthree-info.json` / `.civitai.info` 读取封面元信息；
 4. **裸文件直接收录**：即使完全没有任何预览图与说明，也会照常收录进全库清单交由在线视觉模型按名称与内部触发词识别，绝不白白跳过。
 
-### 5. 全主流角色识别（多人组合 + 1 秒换人 + NAI 标签 / 缺失找链）
-- 覆盖崩铁、鸣潮、原神、绝区零、碧蓝档案、明日方舟、NIKKE、FGO 及主流日漫与国漫，**无需角色预览图**。
-- 两阶段无偏盲认（先数清人数与客观外貌，支持多人组合/阵营与节日换装容错）+ 纯文本客观外貌核验（绝不硬凑误判），与画风审查**双线程并发运行**；按当前底模过滤本地角色防串库，NAI 模式直接输出角色 Danbooru 标签，其他底模本地已有直接挂载、缺失直出 **Civitai 预览直链 + HuggingFace / LiblibAI 搜索直达**；底部支持 1 行手动输入角色/组合名秒换。
+### 5. 内置 136 位双档位角色库 + 三级智能角色识别
+- **双档位 136 位原创精编内置角色库（0 Token 速选）**：覆盖原神、崩坏：星穹铁道、鸣潮、绝区零、明日方舟、碧蓝档案、Fate、VOCALOID 与经典日漫，按原生还原度明确分为 **🟢 高度还原（77 位）** 与 **🟡 中度还原（59 位）** 两档；每条均支持 **「☑️ 附带原作服装」** 一键解耦（取消勾选仅保留发色/瞳色/发饰等核心身份特征，自由换装不串戏）。
+- **三级角色联动闭环**：
+  1. **本地角色 LoRA 最高优先**：自动按当前底模过滤本地角色并挂载（支持多人组合如绝区零「妄想天使」与 1 秒手动换人）；
+  2. **命中内置角色库免 LoRA 直写**：本地未装但命中内置高度/中度档时，直接将精修角色身份锚点写入提示词（中度档同步提供一键搜 C 站 LoRA 增强按钮）；
+  3. **未收录角色直出 C 站下载链**：严格按当前底模返回带预览图的 Civitai 直链下载及 LiblibAI / HuggingFace 搜索直达。
 
-### 6. 一体化提示词工坊 + 极简侧边栏 + 免限流自动更新提示
-- 支持 **反推全图 / 仅反推画风（换人专用）**、**读取画布提示词**、**一键插入触发词/画师串**、**扩写 / 融合参考图画风 / 精准英译 / 精简**，内置 **自然英文 / 中文自然语言 / MOSS 结构标签 / NAI 画师串+标签 / Danbooru 标签** 5 种格式并随底模自动切换。
-- 点击 **「🚀 全套一键写入（LoRA + 提示词）」** 即可同步更新 `Power Lora Loader (rgthree)`（自动关闭旧风格、保留角色与工具滑块）或原生 `LoraLoader` 以及画布正面提示词框。
-- **新手友好引导 + 自动检查更新**：未配置 API 时顶部自动提示并点击任意 AI 按钮一键弹出设置框；后台采用免限流通道静默检测 GitHub 最新 Release（也可点击标题栏版本号手动检查），有新版本时顶部温和提示并附下载直链。
-- 保留 2 个可选双栖节点：`RefStyleLoRAIndexer` 与 `RefStyleLoRAMatcher`（节点 0 密钥输入）。
+### 6. 可视化画面比例画布真联动 + 提示词工坊 + 免限流自动更新
+- **可视化「📐 画面比例 · 画布联动」模块**：8 大真实比例画框卡片（`2:3` / `3:4` / `9:16` / `1:1` / `4:3` / `3:2` / `16:9` / `21:9`）+ 3 档像素精度（`1K 标准` / `1.5K 精绘` / `SD1.5`）+ `⇄` 横竖互换 + **「套用原图画幅」**；**点选即真正改写画布上的 `EmptyLatentImage` / `EmptySD3LatentImage` / `EasySize` 或上游连线整数节点**，并实时显示已联动的画布节点名与宽高。
+- **一体化提示词工坊 + 快捷构图胶囊**：支持 **反推全图 / 仅反推画风（换人专用）**、**读画布**、**+触发词**、**扩写 / 融合画风 / 英译 / 精简**（5 种底模格式自动切换），并内置 `特写 / 半身 / 全身 / 俯拍 / 仰拍 / 电影广角 / 🚫 无画面文字` 快捷点选胶囊。
+- 点击 **「🚀 全套一键写入（LoRA + 提示词 + 画幅）」** 一次同步更新 `Power Lora Loader (rgthree)`（保留角色与工具滑块）+ 画布正面提示词 + 画布 Latent 分辨率宽高！
+- **新手引导 + 自动升级检测 + 后台重启保护**：未配置 API 时顶部常驻引导条，点击任意 AI 按钮自动弹出设置框；后台静默比对 GitHub 最新 Release（也可点击标题栏版本号手动检查）；覆盖更新后若尚未重启 ComfyUI 后台，顶部立即醒目提示重启防误操作。
+- 保留 2 个可选双栖工作流节点：`RefStyleLoRAIndexer` 与 `RefStyleLoRAMatcher`（节点 0 密钥输入）。
 
 ---
 
@@ -66,11 +70,11 @@ git clone https://github.com/xih512750-cmd/ComfyUI-RefStyleLoRA.git
 cd ComfyUI-RefStyleLoRA
 pip install -r requirements.txt
 ```
-> 或直接下载 Release ZIP 解压到 `ComfyUI/custom_nodes/ComfyUI-RefStyleLoRA/`，**重启 ComfyUI** 并按 `Ctrl+F5` 刷新浏览器。
+> 或直接下载 Release ZIP 解压到 `ComfyUI/custom_nodes/ComfyUI-RefStyleLoRA/`，**彻底重启 ComfyUI** 并按 `Ctrl + Shift + R` 强刷浏览器。
 
 ### 3 步出图
-1. 点左侧栏 **「🎨 画风识别」** → 右上角 **「⚙️ 设置」** 填入你的 DeepSeek / Gemini / Ollama 视觉 API Key → 点 **「🔌 测试识图」** → **「💾 安全保存」**。
-2. 点击 / 拖入 / **`Ctrl+V` 粘贴** 任意参考图 → 点 **「✨ 开始识别画风与角色」**（首次会自动秒扫本地 LoRA 库）。
+1. 点左侧栏 **「🎨 画风识别」** → 右上角 **「⚙️ 设置」** 填入你的 DeepSeek / Gemini / 中转站视觉 API Key → 点 **「🔌 测试识图」** → **「💾 安全保存」**。
+2. 选择 **「🎯 目标底模」**，点击 / 拖入 / **`Ctrl+V` 粘贴** 任意参考图 → 点 **「✨ 开始识别画风与角色」**（首次会自动秒扫本地 LoRA 库）。
 3. 在下方 **「✍️ 提示词工坊」** 反推或优化提示词 → 点 **「🚀 全套一键写入（LoRA + 提示词）」** → 运行生图！
 
 ---
@@ -88,21 +92,32 @@ pip install -r requirements.txt
 
 ## 📋 版本升级列表（完整记录见 [CHANGELOG.md](CHANGELOG.md)）
 
+### `v1.4.0`（2026-12-27）— 可视化画面比例画布真联动 · 视觉交互升级 · 纯在线文档同步
+- **可视化画面比例与画布真联动**：新增 8 大真实比例画框卡片 + 3 档像素精度 + 横竖互换 + 一键套用原图画幅，真正联动改写 ComfyUI 画布的 `EmptyLatentImage` / `EmptySD3LatentImage` / `EasySize` 及上游整数连线节点；底部总控升级为 **LoRA + 提示词 + 画幅三合一写入**。
+- **视觉交互升级**：新增参考图尺寸悬浮条、顶部画幅快捷胶囊，以及提示词工坊 `特写 / 半身 / 全身 / 俯拍 / 仰拍 / 电影广角 / 🚫 无画面文字` 一键构图胶囊；全面同步清理 README 为纯在线轻量架构描述。
+
+### `v1.3.0`（2026-12-27）— 内置双档位角色库（高度还原 / 中度还原）· 三级智能联动
+- **双档位 136 位原创精编内置角色库**：按原生还原度明确划分为 **🟢 高度还原（77 位）** 与 **🟡 中度还原（59 位）** 两档（覆盖原神/崩铁/鸣潮/绝区零/方舟/BA/Fate/VOCALOID/经典日漫），支持按级别与作品 0 Token 速选，并自带「附带原作服装」一键解耦开关。
+- **三级角色联动闭环**：本地角色 LoRA 优先挂载 → 未装但命中内置高度/中度库直接免 LoRA 写入精修身份锚点（中度档醒目提供 C 站 LoRA 增强按钮）→ 其余未收录角色自动按所选底模返回 **C 站带预览图直链下载**。
+
+### `v1.2.1`（2026-12-27）— 多底模真·严格隔离修复（MOSS / Z-Image 精准映射 + 张量指纹 + 重启告警）
+- **C 站线上严格锁定底模**：`MOSS-Image` 精准锁定 Civitai 官方 `MOSS Image`、`Z-Image / Qwen` 锁定 `ZImageTurbo` / `ZImageBase` / `Qwen`，彻底移除画风与角色检索的跨底模回退，确保下载链接 100% 适配所选底模。
+- **张量键架构指纹防串库**：新增 `.safetensors` 张量键架构识别（`text_fusion`/`attn.gate` → Krea 2、`double_blocks`+`single_blocks` → Flux），即使元数据被剥离的裸 LoRA 也 0 串库。
+- **前后端版本失配重启提醒**：升级插件后若未重启 ComfyUI 后台，顶部立即弹出醒目红色重启告警并拦截误操作，避免旧后台静默吞掉底模参数。
+
 ### `v1.2.0`（2026-12-27）— 多底模自选体系 · NAI 画师串直出 · MOSS 适配 · 跨底模防串库
 - **多底模自选**：参考图下方新增一行「🎯 目标底模」下拉框，覆盖 `Krea 2` / `MOSS-Image` / `NAI (NovelAI V4/V4.5)` / `Illustrious` / `NoobAI` / `Pony` / `Flux.1 D` / `SDXL 1.0` / `Z-Image / Qwen` / `SD 1.5` / `All` + 自定义手填底模。
 - **跨底模防串库**：结合 `.safetensors` 头部架构、sidecar `baseModel` 与目录关键词分底模独立建库防串库；`ComfyUI-Krea2-LoRA-Catalog` 图鉴联动严格限定仅 `Krea 2` 生效。
 - **NAI 专属画师串模式**：免本地 LoRA 直接输出 NAI V4/V4.5 画师串（`artist:` / `::` / `{}` 权重语法）+ Danbooru 风格标签 + 自适应负面词 + 角色原生标签，支持一键复制与送入工坊。
 - **MOSS & 多底模提示词工坊联动**：新增 `MOSS 结构标签` 与 `NAI 画师串+标签` 格式并随底模自动切换；MOSS / Z-Image / 自定义底模在线兜底同步提供 HuggingFace + LiblibAI + Civitai 直链。
 
-### `v1.1.0`（2026-12-27）— 极简在线版 · 0 权重 / 0 显存 · 自动联动 · 更新检测
-- **架构瘦身**：彻底移除离线 CSD 视觉模型与 610MB 权重下载（0 显存占用、纯 JSON 毫秒级扫库），默认直走最准的在线六维视觉审查。
+### `v1.1.0`（2026-12-27）— 极简纯在线版 · 0 额外模型 / 0 显存 · 自动联动 · 更新检测
+- **纯在线极简瘦身**：移除旧版额外本地权重依赖，实现免装额外模型、0 显存占用与纯 JSON 毫秒级扫库，默认直走最准的在线六维视觉审查。
 - **四级自动联动兜底**：本地无封面裸 `.safetensors` 可自动借用同级 `ComfyUI-Krea2-LoRA-Catalog` 图鉴插件的 48 款高清封面与中文说明，未装图鉴的裸文件也照常收录进全库清单。
-- **极简 UI + 全入口 API 引导**：精简侧边栏主界面，未接 API 时顶部常驻简洁引导，点任意 AI 按钮自动弹设置框并聚焦密钥输入。
-- **自动升级提醒**：内置后台静默 GitHub Release 版本比对（`/refstyle/check_update`），有新版自动在顶部提示升级直链。
+- **极简 UI + 全入口 API 引导 + 自动升级提醒**：未接 API 时顶部常驻引导并点任意 AI 按钮自动弹设置框；后台静默检测 GitHub 最新版本并顶部提示直链。
 
 ### `v1.0.0`（2026-12-26）— 首个正式开源版
-- 上线 ComfyUI 原生侧边栏面板 + 双栖工作流节点（`RefStyleLoRAIndexer` / `RefStyleLoRAMatcher`）。
-- 支持 DeepSeek / Gemini / Ollama 等多视觉模型六维拆解、4 槽防打架、C 站 Top 5 推荐、全主流游戏/动漫角色（含多人组合）识别与找链、一体化提示词工坊、全套一键写入画布、6 道 API 密钥安全隔离与实时 Token 统计。
+- 上线 ComfyUI 原生侧边栏面板 + 双栖工作流节点（`RefStyleLoRAIndexer` / `RefStyleLoRAMatcher`），支持六维视觉画风拆解、4 槽防打架、C 站推荐、角色识别找链、提示词工坊、一键写入画布、6 道 API 密钥安全隔离与实时 Token 统计。
 
 ---
 

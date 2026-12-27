@@ -28,8 +28,9 @@ from aiohttp import web
 from PIL import Image
 
 try:
-    from . import character_engine, civitai_fallback, config_manager, prompt_engine, style_engine
+    from . import builtin_characters, character_engine, civitai_fallback, config_manager, prompt_engine, style_engine
 except ImportError:
+    import builtin_characters  # type: ignore
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
@@ -266,6 +267,12 @@ async def handle_status(request: web.Request) -> web.Response:
                     "thinking_mode": cfg_safe.get("thinking_mode", "high"),
                 },
                 "catalog_linkage": style_engine.get_catalog_linkage_status(),
+                "builtin_character_count": len(builtin_characters.BUILTIN_NATIVE_CHARACTERS),
+                "builtin_character_counts": {
+                    "total": len(builtin_characters.BUILTIN_NATIVE_CHARACTERS),
+                    "high": sum(1 for c in builtin_characters.BUILTIN_NATIVE_CHARACTERS if c.get("fidelity", "high") == "high"),
+                    "medium": sum(1 for c in builtin_characters.BUILTIN_NATIVE_CHARACTERS if c.get("fidelity") == "medium"),
+                },
                 "profiles": style_engine.list_profiles(),
                 "base_models": civitai_fallback.CIVITAI_BASE_MODELS,
                 "base_model_presets": config_manager.BASE_MODEL_PRESETS,
@@ -661,6 +668,7 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
     custom_base_model = str(body.get("custom_base_model") or "").strip()
     base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
     char_base_arg = base_spec["id"] if base_spec["id"] != "custom" else base_spec["display_name"]
+    force_civitai = bool(body.get("force_civitai", False))
     provider_override = str(body.get("provider_override") or "").strip() or None
 
     def _run_char() -> Dict[str, Any]:
@@ -671,6 +679,7 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
                 query,
                 civitai_base_model=char_base_arg,
                 provider_override=provider_override,
+                force_civitai=force_civitai,
             )
             r["token_usage"] = tracker.snapshot()
             return r
@@ -679,6 +688,14 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
 
     res = await asyncio.to_thread(_run_char)
     return web.json_response(res)
+
+
+async def handle_builtin_characters(request: web.Request) -> web.Response:
+    try:
+        data = builtin_characters.list_builtin_characters_for_ui()
+        return web.json_response({"ok": True, **data})
+    except Exception as e:
+        return _json_err(str(e), status=500)
 
 
 async def handle_check_update(request: web.Request) -> web.Response:
@@ -718,6 +735,7 @@ def register_routes() -> bool:
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)
         routes.post("/refstyle/character_lookup")(handle_character_lookup)
+        routes.get("/refstyle/builtin_characters")(handle_builtin_characters)
         routes.get("/refstyle/check_update")(handle_check_update)
         routes.get("/refstyle/preview")(handle_preview)
         _ROUTES_REGISTERED = True

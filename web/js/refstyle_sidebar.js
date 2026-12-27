@@ -1,10 +1,11 @@
 /**
- * ComfyUI-RefStyleLoRA — Minimalist Online-First Native ComfyUI Sidebar Extension (v2)
+ * ComfyUI-RefStyleLoRA — Minimalist Online-Only Native ComfyUI Sidebar Extension (v1.3)
  *
- * - Zero local vision weights, zero 610MB download, zero GPU VRAM overhead
- * - Online 6-dimension visual style review (DeepSeek / Gemini / DSH / Ollama / SiliconFlow / Zhipu)
+ * - Pure online architecture, zero extra model weights, zero GPU VRAM overhead
+ * - Multi-base-model selector (Krea 2 / MOSS-Image / NAI / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / Custom)
+ * - Online 6-dimension visual style review (DeepSeek / Gemini / DSH / SiliconFlow / Zhipu / Custom OpenAI-compat)
  * - Automatic 4-tier preview & metadata linkage (local -> sibling Krea2 Catalog -> sidecar -> bare file)
- * - Parallel character LoRA recognition + Civitai / LiblibAI download links + 1-sec manual swap
+ * - 3-tier character matching: local LoRA -> curated 136-char dual-tier built-in anchors -> strict Civitai download links
  * - Unified Prompt Workbench + one-click full write to canvas (LoRAs + Prompt)
  * - 6-layer API secret isolation (keys stored outside repo in ComfyUI/user/.../secrets.json)
  */
@@ -276,6 +277,182 @@ function injectStyles() {
     }
     .rsl-link { color: #60a5fa; text-decoration: none; font-size: 11px; }
     .rsl-link:hover { text-decoration: underline; }
+    .rsl-chip-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      margin: 5px 0;
+    }
+    .rsl-chip {
+      background: #1a2233;
+      border: 1px solid #2a3750;
+      color: #cbd5e1;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .rsl-chip:hover { background: #24314a; color: #f8fafc; }
+    .rsl-chip.on { background: #2563eb; border-color: #60a5fa; color: #ffffff; }
+    .rsl-char-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      max-height: 150px;
+      overflow-y: auto;
+      padding: 2px 0;
+    }
+    .rsl-char-chip {
+      background: #101827;
+      border: 1px solid #263654;
+      color: #e2e8f0;
+      border-radius: 6px;
+      padding: 3px 7px;
+      font-size: 11px;
+      cursor: pointer;
+      transition: background 0.12s, border-color 0.12s;
+    }
+    .rsl-char-chip:hover { background: #1e2d4a; border-color: #38bdf8; color: #ffffff; }
+    .rsl-char-chip.tier-high { border-color: rgba(52, 211, 153, 0.45); }
+    .rsl-char-chip.tier-medium { border-color: rgba(251, 191, 36, 0.45); color: #fde68a; }
+    .rsl-char-chip.tier-medium:hover { border-color: #fbbf24; background: #2b2314; color: #fef3c7; }
+    .rsl-ref-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid #26354d;
+      border-radius: 6px;
+      padding: 4px 8px;
+      font-size: 11px;
+      color: #cbd5e1;
+    }
+    .rsl-ar-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 5px;
+    }
+    .rsl-ar-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 3px;
+      padding: 6px 4px 5px;
+      background: #0e1420;
+      border: 1px solid #253249;
+      border-radius: 8px;
+      cursor: pointer;
+      color: #cbd5e1;
+      transition: transform 0.12s, border-color 0.15s, background 0.15s, box-shadow 0.15s;
+    }
+    .rsl-ar-tile:hover {
+      background: #172136;
+      border-color: #6366f1;
+      transform: translateY(-1px);
+    }
+    .rsl-ar-tile.active {
+      background: linear-gradient(160deg, rgba(79, 70, 229, 0.28), rgba(14, 165, 233, 0.18));
+      border-color: #818cf8;
+      box-shadow: 0 0 0 1px rgba(129, 140, 248, 0.35), 0 3px 10px rgba(79, 70, 229, 0.18);
+      color: #ffffff;
+    }
+    .rsl-ar-frame-wrap {
+      width: 30px;
+      height: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .rsl-ar-frame {
+      border: 1.5px solid #64748b;
+      border-radius: 2.5px;
+      background: rgba(148, 163, 184, 0.12);
+      transition: border-color 0.15s, background 0.15s;
+    }
+    .rsl-ar-tile.active .rsl-ar-frame {
+      border-color: #a5b4fc;
+      background: rgba(129, 140, 248, 0.34);
+    }
+    .rsl-ar-label {
+      font-size: 11px;
+      font-weight: 700;
+      line-height: 1.15;
+    }
+    .rsl-ar-sub {
+      font-size: 9.5px;
+      color: #94a3b8;
+      font-family: Consolas, monospace;
+      line-height: 1.1;
+    }
+    .rsl-ar-tile.active .rsl-ar-sub { color: #c7d2fe; }
+    .rsl-ar-dimbar {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      background: #0c111b;
+      border: 1px solid #223047;
+      border-radius: 7px;
+      padding: 5px 7px;
+    }
+    .rsl-ar-dimbar input[type="number"] {
+      width: 64px;
+      text-align: center;
+      font-family: Consolas, monospace;
+      font-weight: 600;
+      padding: 3px 5px;
+      font-size: 11.5px;
+    }
+    .rsl-ar-canvas-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 11px;
+      color: #94a3b8;
+      padding: 2px 2px 0;
+    }
+    .rsl-tier-group {
+      display: inline-flex;
+      background: #0c111b;
+      border: 1px solid #253249;
+      border-radius: 6px;
+      padding: 1px;
+      gap: 2px;
+    }
+    .rsl-tier-btn {
+      background: transparent;
+      border: none;
+      color: #94a3b8;
+      font-size: 10.5px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .rsl-tier-btn:hover { color: #e2e8f0; }
+    .rsl-tier-btn.active {
+      background: #3730a3;
+      color: #e0e7ff;
+      font-weight: 600;
+    }
+    .rsl-shot-chip {
+      background: #101726;
+      border: 1px solid #26344d;
+      color: #94a3b8;
+      border-radius: 999px;
+      padding: 2px 8px;
+      font-size: 10.5px;
+      cursor: pointer;
+      transition: all 0.12s;
+    }
+    .rsl-shot-chip:hover { border-color: #38bdf8; color: #e2e8f0; }
+    .rsl-shot-chip.on {
+      background: rgba(56, 189, 248, 0.2);
+      border-color: #38bdf8;
+      color: #e0f2fe;
+      font-weight: 600;
+    }
     .rsl-hidden { display: none !important; }
   `;
   document.head.appendChild(st);
@@ -507,6 +684,230 @@ function writePromptToCanvas(newPrompt) {
   return { ok: true, message: `✍️ 已写入提示词到「${found.node.title || found.node.type}」！` };
 }
 
+// ---------------------------------------------------------------------------
+// Aspect Ratio Presets & Real ComfyUI Canvas Resolution Node Wiring (v1.4.0)
+// ---------------------------------------------------------------------------
+
+const ASPECT_RATIO_PRESETS = [
+  { id: "2:3",  label: "2:3",  tag: "竖图", rw: 2,  rh: 3,  sizes: { "1k": [832, 1248],  "1.5k": [1024, 1536], "sd15": [512, 768] } },
+  { id: "3:4",  label: "3:4",  tag: "人像", rw: 3,  rh: 4,  sizes: { "1k": [896, 1152],  "1.5k": [1088, 1472], "sd15": [576, 768] } },
+  { id: "9:16", label: "9:16", tag: "竖屏", rw: 9,  rh: 16, sizes: { "1k": [768, 1344],  "1.5k": [896, 1600],  "sd15": [512, 896] } },
+  { id: "1:1",  label: "1:1",  tag: "方图", rw: 1,  rh: 1,  sizes: { "1k": [1024, 1024], "1.5k": [1280, 1280], "sd15": [512, 512] } },
+  { id: "4:3",  label: "4:3",  tag: "经典", rw: 4,  rh: 3,  sizes: { "1k": [1152, 896],  "1.5k": [1472, 1088], "sd15": [768, 576] } },
+  { id: "3:2",  label: "3:2",  tag: "摄影", rw: 3,  rh: 2,  sizes: { "1k": [1248, 832],  "1.5k": [1536, 1024], "sd15": [768, 512] } },
+  { id: "16:9", label: "16:9", tag: "宽屏", rw: 16, rh: 9,  sizes: { "1k": [1344, 768],  "1.5k": [1600, 896],  "sd15": [896, 512] } },
+  { id: "21:9", label: "21:9", tag: "电影", rw: 21, rh: 9,  sizes: { "1k": [1536, 640],  "1.5k": [1792, 768],  "sd15": [1024, 448] } },
+];
+
+const QUICK_FRAMING_CHIPS = [
+  { id: "closeup",   label: "特写",       promptHint: "close-up portrait framing" },
+  { id: "halfbody",  label: "半身",       promptHint: "upper body / waist-up medium shot" },
+  { id: "fullbody",  label: "全身",       promptHint: "full-body shot showing full silhouette" },
+  { id: "highangle", label: "俯拍",       promptHint: "high-angle bird's-eye camera perspective" },
+  { id: "lowangle",  label: "仰拍",       promptHint: "dramatic low-angle camera looking up" },
+  { id: "cinematic", label: "电影广角",   promptHint: "cinematic wide-angle composition with strong depth of field" },
+  { id: "notext",    label: "🚫 无画面文字", promptHint: "clean illustration with strictly no text, no watermark, no typography, no logos" },
+];
+
+function computeAlignedResolution(srcW, srcH, tier = "1k") {
+  const sw = Math.max(1, Number(srcW) || 1);
+  const sh = Math.max(1, Number(srcH) || 1);
+  const ratio = sw / sh;
+  const targetArea = tier === "1.5k" ? 1280 * 1280 : tier === "sd15" ? 576 * 576 : 1024 * 1024;
+  const step = 32;
+  let w = Math.round(Math.sqrt(targetArea * ratio) / step) * step;
+  let h = Math.round(Math.sqrt(targetArea / ratio) / step) * step;
+  const minDim = tier === "sd15" ? 384 : 512;
+  const maxDim = tier === "1.5k" ? 2048 : tier === "sd15" ? 1024 : 1664;
+  w = Math.min(maxDim, Math.max(minDim, w));
+  h = Math.min(maxDim, Math.max(minDim, h));
+  return [w, h];
+}
+
+function findClosestRatioPreset(w, h) {
+  const r = (Number(w) || 1) / Math.max(1, Number(h) || 1);
+  let best = ASPECT_RATIO_PRESETS[0];
+  let bestDiff = Infinity;
+  for (const p of ASPECT_RATIO_PRESETS) {
+    const diff = Math.abs(Math.log(r / (p.rw / p.rh)));
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      best = p;
+    }
+  }
+  return { preset: best, exactish: bestDiff < 0.08 };
+}
+
+function getGraphLinkById(graph, linkId) {
+  if (linkId == null || !graph?.links) return null;
+  if (typeof graph.links.get === "function") return graph.links.get(linkId) || null;
+  return graph.links[linkId] || null;
+}
+
+function getGraphNodeById(graph, nodeId) {
+  if (nodeId == null || !graph) return null;
+  if (typeof graph.getNodeById === "function") return graph.getNodeById(nodeId) || null;
+  return (graph._nodes || []).find((n) => n && n.id === nodeId) || null;
+}
+
+function resolveNumericInputTarget(graph, node, inputNames, widgetNames) {
+  // 1) Check if the port is linked to an upstream PrimitiveInt / Int node
+  for (const inp of node.inputs || []) {
+    if (!inp || inp.link == null) continue;
+    const inLow = String(inp.name || "").toLowerCase();
+    if (!inputNames.includes(inLow)) continue;
+    const link = getGraphLinkById(graph, inp.link);
+    const upNode = link ? getGraphNodeById(graph, link.origin_id) : null;
+    if (!upNode) continue;
+    const numW = (upNode.widgets || []).find(
+      (w) => w && typeof w.value === "number" && !String(w.name || "").toLowerCase().includes("control")
+    );
+    if (numW) return { node: upNode, widget: numW, viaLink: true };
+  }
+  // 2) Direct numeric widget on the node itself
+  const w = (node.widgets || []).find(
+    (x) => x && typeof x.value === "number" && widgetNames.includes(String(x.name || "").toLowerCase())
+  );
+  if (w) return { node, widget: w, viaLink: false };
+  return null;
+}
+
+function findPrimaryResolutionTarget() {
+  const graph = app?.graph;
+  if (!graph || !Array.isArray(graph._nodes)) {
+    return { ok: false, message: "未检测到当前画布，请先打开一个工作流。" };
+  }
+
+  const blockedTypeHints = [
+    "upscale", "getimagesize", "simplemath", "saveimage", "previewimage",
+    "imagescale", "imageresize", "crop", "pad", "tiled", "detailer",
+  ];
+
+  const scored = [];
+  for (const n of graph._nodes) {
+    if (!n || n.mode === 2 || n.mode === 4) continue;
+    const nt = String(n.type || "");
+    const ntLow = nt.toLowerCase();
+    const title = String(n.title || "");
+    const titleLow = title.toLowerCase();
+
+    if (blockedTypeHints.some((b) => ntLow.includes(b))) continue;
+
+    // EasySize custom Chinese nodes (`EasySizeSimpleLatent`, `EasySizeSimpleSetting`)
+    if (nt === "EasySizeSimpleLatent" || nt === "EasySizeSimpleSetting") {
+      const wW = (n.widgets || []).find((x) => x && x.name === "宽度");
+      const hW = (n.widgets || []).find((x) => x && x.name === "高度");
+      const toggleW = (n.widgets || []).find((x) => x && x.name === "启用自定义尺寸");
+      if (wW && hW) {
+        scored.push({
+          score: 95 + (nt === "EasySizeSimpleLatent" ? 4 : 0),
+          kind: "easysize",
+          graph,
+          node: n,
+          wTarget: { node: n, widget: wW, viaLink: false },
+          hTarget: { node: n, widget: hW, viaLink: false },
+          customToggle: toggleW || null,
+        });
+      }
+      continue;
+    }
+
+    const wTarget = resolveNumericInputTarget(graph, n, ["width", "宽度", "w"], ["width", "宽度"]);
+    const hTarget = resolveNumericInputTarget(graph, n, ["height", "高度", "h"], ["height", "高度"]);
+    if (!wTarget || !hTarget) continue;
+
+    let score = 0;
+    if (
+      nt === "EmptyLatentImage" ||
+      nt === "EmptySD3LatentImage" ||
+      nt === "EmptyFlux2LatentImage" ||
+      nt === "EmptyQwenImageLayeredLatentImage" ||
+      (ntLow.includes("empty") && ntLow.includes("latent"))
+    ) {
+      score = 100;
+    } else if (ntLow.includes("latent") || ntLow.includes("aspectratio") || ntLow.includes("resolution") || ntLow.includes("easysize")) {
+      score = 80;
+    } else if (
+      titleLow.includes("分辨率") ||
+      titleLow.includes("初采") ||
+      titleLow.includes("画幅") ||
+      titleLow.includes("尺寸") ||
+      titleLow.includes("宽高") ||
+      titleLow.includes("latent")
+    ) {
+      score = 70;
+    } else {
+      continue;
+    }
+
+    if (titleLow.includes("初采") || titleLow.includes("分辨率") || titleLow.includes("画幅")) score += 8;
+    if (titleLow.includes("底层") || titleLow.includes("勿动")) score -= 40;
+
+    scored.push({ score, kind: "standard", graph, node: n, wTarget, hTarget, customToggle: null });
+  }
+
+  if (!scored.length) {
+    return {
+      ok: false,
+      message: "当前画布未检测到分辨率节点（支持 EmptyLatentImage / EmptySD3LatentImage / EasySize 等）。",
+    };
+  }
+  scored.sort((a, b) => b.score - a.score);
+  return { ok: true, ...scored[0] };
+}
+
+function readResolutionFromCanvas() {
+  const found = findPrimaryResolutionTarget();
+  if (!found.ok) return found;
+  const w = Math.round(Number(found.wTarget.widget.value) || 0);
+  const h = Math.round(Number(found.hTarget.widget.value) || 0);
+  if (w < 64 || h < 64) {
+    return { ok: false, message: "画布节点宽高数值无效。" };
+  }
+  return {
+    ok: true,
+    width: w,
+    height: h,
+    nodeName: found.node.title || found.node.type,
+    nodeType: found.node.type,
+  };
+}
+
+function applyResolutionToCanvas(width, height) {
+  const w = Math.max(64, Math.min(4096, Math.round((Number(width) || 1024) / 8) * 8));
+  const h = Math.max(64, Math.min(4096, Math.round((Number(height) || 1024) / 8) * 8));
+  const found = findPrimaryResolutionTarget();
+  if (!found.ok) return found;
+
+  const setWidgetVal = (targetNode, widget, val) => {
+    widget.value = val;
+    if (typeof widget.callback === "function") {
+      try {
+        widget.callback(val, app?.canvas, targetNode, [0, 0], null);
+      } catch {}
+    }
+    targetNode.setDirtyCanvas?.(true, true);
+  };
+
+  if (found.kind === "easysize" && found.customToggle) {
+    setWidgetVal(found.node, found.customToggle, true);
+  }
+  setWidgetVal(found.wTarget.node, found.wTarget.widget, w);
+  setWidgetVal(found.hTarget.node, found.hTarget.widget, h);
+  found.node.setDirtyCanvas?.(true, true);
+  found.graph.setDirtyCanvas?.(true, true);
+  app?.canvas?.setDirty?.(true, true);
+
+  const label = found.node.title || found.node.type;
+  return {
+    ok: true,
+    width: w,
+    height: h,
+    nodeName: label,
+    message: `📐 已将画幅 ${w}×${h} 写入画布节点「${label}」！`,
+  };
+}
+
 function renderRefStylePanel(container) {
   injectStyles();
   container.innerHTML = "";
@@ -516,18 +917,46 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
+  const FRONTEND_VERSION = "1.4.0";
   const state = {
     imageB64: "",
+    refNaturalW: 0,
+    refNaturalH: 0,
+    arTier: "1k",
+    arId: "2:3",
+    arWidth: 832,
+    arHeight: 1248,
+    arAutoSync: true,
+    activeFramingIds: [],
     lastResult: null,
     editedMatches: [],
     editedCharMatches: [],
+    editedBuiltinChars: [],
     naiCharTags: [],
     lastNaiRecipe: null,
+    builtinCatalog: null,
+    builtinFranchiseFilter: "全部",
+    builtinFidelityFilter: "all",
     statusData: null,
     cachedConfig: null,
     sessionTokens: 0,
     baseModelInitialized: false,
+    backendOutdated: false,
   };
+  try {
+    const savedTier = localStorage.getItem("rsl_ar_tier");
+    if (savedTier === "1k" || savedTier === "1.5k" || savedTier === "sd15") state.arTier = savedTier;
+    const savedW = Number(localStorage.getItem("rsl_ar_w"));
+    const savedH = Number(localStorage.getItem("rsl_ar_h"));
+    if (savedW >= 256 && savedH >= 256) {
+      state.arWidth = savedW;
+      state.arHeight = savedH;
+      const closest = findClosestRatioPreset(savedW, savedH);
+      state.arId = closest.exactish ? closest.preset.id : "custom";
+    }
+    const savedSync = localStorage.getItem("rsl_ar_auto_sync");
+    if (savedSync === "0") state.arAutoSync = false;
+  } catch {}
 
   const DEFAULT_BASE_PRESETS = {
     krea2: { id: "krea2", label: "Krea 2", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: true },
@@ -547,11 +976,17 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.2.0</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.4.0</span></div>
       <div class="rsl-btn-row">
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
         <button class="rsl-btn rsl-btn-sm" data-act="settings" title="配置视觉 API 与目录">⚙️ 设置</button>
       </div>
+    </div>
+
+    <!-- Backend Stale / Restart Required Guard Banner -->
+    <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
+      ⚠️ <b>请重启 ComfyUI！</b><br/>
+      前端界面已更新至 v1.4.0，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>多底模隔离与新功能不会生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -567,6 +1002,7 @@ function renderRefStylePanel(container) {
     <div class="rsl-status-strip">
       <span class="rsl-pill rsl-pill-warn" data-role="provider-pill" data-act="open-settings-pill">检测模型配置...</span>
       <div class="rsl-btn-row" style="gap:5px;">
+        <span class="rsl-pill rsl-pill-slot" data-role="ar-top-pill" data-act="scroll-ar" style="cursor:pointer;" title="点击跳转到画面比例选择器">📐 832×1248</span>
         <span class="rsl-pill rsl-pill-link rsl-hidden" data-role="catalog-pill" title="已自动联动 Krea2 图鉴插件（仅 Krea 2 底模生效）">🔗 图鉴联动</span>
         <span class="rsl-pill rsl-pill-slot rsl-hidden" data-role="nai-pill" title="NAI 画师串模式：无需本地 LoRA，直接输出画师串与标签配方">✨ NAI 画师串</span>
         <span style="font-size:11px; color:#94a3b8;" data-role="profile-summary"></span>
@@ -667,9 +1103,13 @@ function renderRefStylePanel(container) {
         <input type="file" accept="image/*" data-role="file-input" class="rsl-hidden" />
         <div class="rsl-drop-hint" data-role="drop-hint">
           <b>点击 / 拖入参考图</b>，或按 <b>Ctrl+V</b> 粘贴截图<br/>
-          <span style="font-size:11px; color:#64748b;">多底模自选 · 六维画风审查 · 角色识别 · 0 显存</span>
+          <span style="font-size:11px; color:#64748b;">多底模自选 · 六维画风审查 · 可视化画幅联动 · 0 显存</span>
         </div>
         <img data-role="preview-img" class="rsl-hidden" />
+      </div>
+      <div class="rsl-ref-meta-bar rsl-hidden" data-role="ref-meta-bar">
+        <span data-role="ref-meta-text">原图尺寸</span>
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="ar-match-ref" style="padding:2px 7px; font-size:11px; border-color:rgba(129,140,248,0.5); color:#c7d2fe;">📐 套用原图画幅</button>
       </div>
 
       <!-- Single-Row Target Base Model Selector -->
@@ -743,6 +1183,39 @@ function renderRefStylePanel(container) {
       <button class="rsl-btn rsl-btn-primary" data-act="match" data-role="match-btn">✨ 开始识别画风与角色</button>
     </div>
 
+    <!-- Visual Aspect Ratio & Canvas Resolution Card (Real ComfyUI Latent Node Sync) -->
+    <div class="rsl-card" data-role="aspect-card">
+      <div class="rsl-card-head">
+        <span class="rsl-card-title" style="color:#a5b4fc;">📐 画面比例 · 画布联动</span>
+        <div class="rsl-tier-group" data-role="ar-tier-group">
+          <button type="button" class="rsl-tier-btn active" data-act="ar-tier" data-tier="1k" title="约 100 万像素（Krea 2 / SDXL / IL 推荐初采尺寸）">1K标准</button>
+          <button type="button" class="rsl-tier-btn" data-act="ar-tier" data-tier="1.5k" title="约 160 万像素（Flux / MOSS / Qwen 高清直出）">1.5K精绘</button>
+          <button type="button" class="rsl-tier-btn" data-act="ar-tier" data-tier="sd15" title="512 基准尺寸（SD 1.5）">SD1.5</button>
+        </div>
+      </div>
+
+      <div class="rsl-ar-grid" data-role="ar-grid"></div>
+
+      <div class="rsl-ar-dimbar">
+        <span style="font-size:11px; color:#94a3b8;">宽</span>
+        <input type="number" class="rsl-input" data-in="ar_width" value="832" min="256" max="4096" step="16" />
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="ar-swap" title="横竖一键互换" style="padding:2px 6px;">⇄</button>
+        <span style="font-size:11px; color:#94a3b8;">高</span>
+        <input type="number" class="rsl-input" data-in="ar_height" value="1248" min="256" max="4096" step="16" />
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="ar-read-canvas" title="读取当前画布分辨率节点" style="margin-left:auto;">📥 读</button>
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="ar-apply-canvas" title="立即写入画布 Latent 分辨率节点" style="border-color:rgba(52,211,153,0.45); color:#6ee7b7;">⚡ 写入</button>
+      </div>
+
+      <div class="rsl-ar-canvas-bar">
+        <label class="rsl-check-row" style="font-size:11px; color:#94a3b8;">
+          <input type="checkbox" data-in="ar_auto_sync" checked />
+          <span>点选即同步画布宽高</span>
+        </label>
+        <span data-role="ar-canvas-node" style="font-size:10.5px; color:#64748b; text-align:right; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:56%;">检测画布节点...</span>
+      </div>
+      <div data-role="ar-msg" class="rsl-toast rsl-toast-info rsl-hidden" style="padding:5px 8px; font-size:11px;"></div>
+    </div>
+
     <div data-role="main-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
     <div data-role="token-bar" class="rsl-token-bar rsl-hidden"></div>
 
@@ -781,17 +1254,26 @@ function renderRefStylePanel(container) {
       </div>
     </div>
 
-    <!-- Character LoRA Result Card -->
-    <div class="rsl-card rsl-hidden" data-role="character-card">
+    <!-- Character Card: Local LoRA -> Built-in Krea2 Native-Strong -> Civitai Direct Download -->
+    <div class="rsl-card" data-role="character-card">
       <div class="rsl-card-head">
-        <span class="rsl-card-title" style="color:#f472b6;">👤 角色 LoRA</span>
-        <span class="rsl-pill rsl-pill-slot" data-role="char-badge"></span>
+        <span class="rsl-card-title" style="color:#f472b6;">👤 角色（本地 / 内置强识别 / C 站直链）</span>
+        <span class="rsl-pill rsl-pill-slot" data-role="char-badge">内置速选</span>
       </div>
       <div data-role="character-list" style="display:flex; flex-direction:column; gap:6px;"></div>
       <div style="display:flex; gap:6px;">
-        <input class="rsl-input" data-in="char_manual_query" placeholder="换人/重配：输入角色或组合名（如 妄想天使 / 知更鸟）" />
-        <button class="rsl-btn rsl-btn-sm" data-act="char-lookup" style="white-space:nowrap;">🔍 找链</button>
+        <input class="rsl-input" data-in="char_manual_query" placeholder="搜角色：本地优先 → 内置免LoRA → 无则直出C站下载" />
+        <button class="rsl-btn rsl-btn-sm" data-act="char-lookup" style="white-space:nowrap;">🔍 查找</button>
       </div>
+      <details class="rsl-details" data-role="builtin-picker-details">
+        <summary data-role="builtin-picker-summary">▸ 浏览内置角色库（高度还原 / 中度还原 · 其余直出 C 站）</summary>
+        <div style="display:flex; flex-direction:column; gap:5px; margin-top:6px;">
+          <div class="rsl-chip-bar" data-role="builtin-fidelity-bar"></div>
+          <input class="rsl-input" data-in="builtin_char_filter" placeholder="筛选内置角色名 / 作品（如：芙宁娜 / 阿蕾奇诺 / 2B / 原神）" />
+          <div class="rsl-chip-bar" data-role="builtin-franchise-bar"></div>
+          <div class="rsl-char-grid" data-role="builtin-char-grid"></div>
+        </div>
+      </details>
     </div>
 
     <!-- Local Matched Style LoRAs Card -->
@@ -843,6 +1325,9 @@ function renderRefStylePanel(container) {
 
       <textarea class="rsl-textarea" data-pw="editor" placeholder="输入画面想法，或点上方「反推全图 / 仅反推画风」..."></textarea>
 
+      <!-- Visual Shot / Framing / Clean-Text Quick Chips -->
+      <div class="rsl-chip-bar" data-role="framing-chips-bar" style="margin:0;"></div>
+
       <input class="rsl-input" data-pw="instruction" placeholder="微调指令（可选）：如「改成雨夜霓虹」「保留构图换人」" />
 
       <div class="rsl-btn-row" style="gap:4px;">
@@ -855,7 +1340,7 @@ function renderRefStylePanel(container) {
       <div data-role="pw-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
 
       <div class="rsl-btn-row">
-        <button class="rsl-btn rsl-btn-accent" style="flex:1;" data-act="pw-apply-all">🚀 全套一键写入（LoRA + 提示词）</button>
+        <button class="rsl-btn rsl-btn-accent" style="flex:1;" data-act="pw-apply-all">🚀 全套一键写入（LoRA + 提示词 + 画幅）</button>
         <button class="rsl-btn rsl-btn-sm" data-act="pw-write-canvas" title="仅写入画布提示词">写词</button>
         <button class="rsl-btn rsl-btn-sm" data-act="pw-copy" title="复制提示词">复制</button>
       </div>
@@ -889,12 +1374,140 @@ function renderRefStylePanel(container) {
     return `（${tot.toLocaleString()} Tokens）`;
   }
 
+  function saveAspectPrefs() {
+    try {
+      localStorage.setItem("rsl_ar_tier", state.arTier);
+      localStorage.setItem("rsl_ar_w", String(state.arWidth));
+      localStorage.setItem("rsl_ar_h", String(state.arHeight));
+      localStorage.setItem("rsl_ar_auto_sync", state.arAutoSync ? "1" : "0");
+    } catch {}
+  }
+
+  function updateCanvasResolutionBadge() {
+    const el = $('[data-role="ar-canvas-node"]');
+    if (!el) return;
+    const found = findPrimaryResolutionTarget();
+    if (found.ok) {
+      const cw = Math.round(Number(found.wTarget.widget.value) || 0);
+      const ch = Math.round(Number(found.hTarget.widget.value) || 0);
+      const name = found.node.title || found.node.type;
+      el.style.color = "#6ee7b7";
+      el.textContent = `🟢 ${name} (${cw}×${ch})`;
+      el.title = `已检测到画布分辨率节点：${name} (${found.node.type})，当前 ${cw}×${ch}`;
+    } else {
+      el.style.color = "#94a3b8";
+      el.textContent = "⚪ 未检测到分辨率节点";
+      el.title = found.message || "打开含 EmptyLatentImage 的工作流后自动联动";
+    }
+  }
+
+  function renderAspectRatioGrid() {
+    const grid = $('[data-role="ar-grid"]');
+    if (!grid) return;
+    grid.innerHTML = ASPECT_RATIO_PRESETS.map((p) => {
+      const [w, h] = p.sizes[state.arTier] || p.sizes["1k"];
+      const active = state.arId === p.id;
+      const scale = Math.min(24 / p.rw, 20 / p.rh);
+      const fw = Math.max(8, Math.round(p.rw * scale));
+      const fh = Math.max(7, Math.round(p.rh * scale));
+      return `
+        <button type="button" class="rsl-ar-tile ${active ? "active" : ""}" data-act="ar-pick" data-arid="${p.id}" title="${p.label} ${p.tag}（${w}×${h}）">
+          <div class="rsl-ar-frame-wrap">
+            <div class="rsl-ar-frame" style="width:${fw}px; height:${fh}px;"></div>
+          </div>
+          <div class="rsl-ar-label">${p.label} <span style="font-weight:400; font-size:10px; opacity:0.85;">${p.tag}</span></div>
+          <div class="rsl-ar-sub">${w}×${h}</div>
+        </button>
+      `;
+    }).join("");
+
+    root.querySelectorAll('[data-act="ar-tier"]').forEach((b) => {
+      b.classList.toggle("active", b.getAttribute("data-tier") === state.arTier);
+    });
+
+    const wIn = $('[data-in="ar_width"]');
+    const hIn = $('[data-in="ar_height"]');
+    if (wIn) wIn.value = String(state.arWidth);
+    if (hIn) hIn.value = String(state.arHeight);
+    const syncCb = $('[data-in="ar_auto_sync"]');
+    if (syncCb) syncCb.checked = state.arAutoSync;
+
+    const topPill = $('[data-role="ar-top-pill"]');
+    if (topPill) {
+      const ratioTxt = state.arId && state.arId !== "custom" ? `${state.arId} · ` : "";
+      topPill.textContent = `📐 ${ratioTxt}${state.arWidth}×${state.arHeight}`;
+    }
+    updateCanvasResolutionBadge();
+  }
+
+  function setAspectDimensions(w, h, arId = "", syncNow = false, silentNoCanvas = false) {
+    const cw = Math.max(256, Math.min(4096, Math.round((Number(w) || 1024) / 8) * 8));
+    const ch = Math.max(256, Math.min(4096, Math.round((Number(h) || 1024) / 8) * 8));
+    state.arWidth = cw;
+    state.arHeight = ch;
+    if (arId) {
+      state.arId = arId;
+    } else {
+      const cl = findClosestRatioPreset(cw, ch);
+      state.arId = cl.exactish ? cl.preset.id : "custom";
+    }
+    saveAspectPrefs();
+    renderAspectRatioGrid();
+
+    if (syncNow) {
+      const r = applyResolutionToCanvas(cw, ch);
+      updateCanvasResolutionBadge();
+      if (r.ok) {
+        showToast("ar-msg", r.message, "ok");
+      } else if (!silentNoCanvas) {
+        showToast("ar-msg", r.message, "info");
+      }
+    }
+  }
+
+  function renderFramingChips() {
+    const bar = $('[data-role="framing-chips-bar"]');
+    if (!bar) return;
+    bar.innerHTML = QUICK_FRAMING_CHIPS.map((c) => {
+      const on = state.activeFramingIds.includes(c.id);
+      return `<button type="button" class="rsl-shot-chip ${on ? "on" : ""}" data-act="toggle-framing" data-fid="${c.id}" title="${escapeHtml(c.promptHint)}">${c.label}</button>`;
+    }).join("");
+  }
+
+  function buildCombinedPromptInstruction() {
+    const manual = ($('[data-pw="instruction"]')?.value || "").trim();
+    const chipHints = QUICK_FRAMING_CHIPS
+      .filter((c) => state.activeFramingIds.includes(c.id))
+      .map((c) => c.promptHint);
+    return [manual, ...chipHints].filter(Boolean).join("; ");
+  }
+
+  function updateRefImageMetaBar() {
+    const bar = $('[data-role="ref-meta-bar"]');
+    const txt = $('[data-role="ref-meta-text"]');
+    if (!bar || !txt) return;
+    if (!state.refNaturalW || !state.refNaturalH) {
+      bar.classList.add("rsl-hidden");
+      return;
+    }
+    const [tw, th] = computeAlignedResolution(state.refNaturalW, state.refNaturalH, state.arTier);
+    const cl = findClosestRatioPreset(state.refNaturalW, state.refNaturalH);
+    const orient = state.refNaturalW > state.refNaturalH ? "横图" : state.refNaturalW < state.refNaturalH ? "竖图" : "方图";
+    txt.textContent = `原图 ${state.refNaturalW}×${state.refNaturalH} · 约 ${cl.preset.label} ${orient} → 建议 ${tw}×${th}`;
+    bar.classList.remove("rsl-hidden");
+  }
+
   function setReferenceImageFile(file) {
     if (!file || !file.type.startsWith("image/")) return;
     const reader = new FileReader();
     reader.onload = () => {
       state.imageB64 = String(reader.result || "");
       const img = $('[data-role="preview-img"]');
+      img.onload = () => {
+        state.refNaturalW = img.naturalWidth || 0;
+        state.refNaturalH = img.naturalHeight || 0;
+        updateRefImageMetaBar();
+      };
       img.src = state.imageB64;
       img.classList.remove("rsl-hidden");
       $('[data-role="drop-hint"]').classList.add("rsl-hidden");
@@ -983,7 +1596,31 @@ function renderRefStylePanel(container) {
       if (!data.ok) return;
       state.statusData = data;
       const vTag = $('[data-role="version-tag"]');
-      if (vTag && data.version) vTag.textContent = `v${data.version}`;
+      const backendVer = String(data.version || "").trim();
+      const hasMultiBaseBackend = Array.isArray(data.base_model_presets) && data.base_model_presets.length > 0;
+      const isStale = !hasMultiBaseBackend || !backendVer || backendVer !== FRONTEND_VERSION;
+      state.backendOutdated = isStale;
+      const restartBanner = $('[data-role="restart-banner"]');
+      if (restartBanner) {
+        restartBanner.classList.toggle("rsl-hidden", !isStale);
+        if (isStale) {
+          restartBanner.innerHTML = `⚠️ <b>检测到 ComfyUI 后台尚未重启！</b><br/>前端已更新至 <code>v${FRONTEND_VERSION}</code>，但后台仍在运行旧版（<code>${escapeHtml(backendVer ? "v" + backendVer : "旧版无底模隔离")}</code>），此时切换 MOSS / NAI 等底模会被旧后台忽略。请<b>彻底关闭并重启 ComfyUI</b> 后再强刷页面。`;
+        }
+      }
+      if (vTag) {
+        vTag.textContent = isStale ? `v${FRONTEND_VERSION} (待重启)` : `v${backendVer}`;
+        vTag.style.color = isStale ? "#fca5a5" : "#64748b";
+      }
+      const bCounts = data.builtin_character_counts || {};
+      const bTot = Number(bCounts.total || data.builtin_character_count || 0);
+      const bHigh = Number(bCounts.high || 0);
+      const bMed = Number(bCounts.medium || 0);
+      const bSum = $('[data-role="builtin-picker-summary"]');
+      if (bSum && bTot > 0) {
+        bSum.textContent = bMed > 0
+          ? `▸ 浏览内置角色库（🟢 高度 ${bHigh} / 🟡 中度 ${bMed} · 其余直出 C 站）`
+          : `▸ 浏览内置角色库（${bTot} 位 · 免 LoRA 速选）`;
+      }
 
       const pPill = $('[data-role="provider-pill"]');
       const guideBanner = $('[data-role="api-guide-banner"]');
@@ -1118,12 +1755,89 @@ function renderRefStylePanel(container) {
     if (ps.ready) return true;
     showToast(
       toastRole,
-      "🔑 请先接入视觉模型 API（已自动为你打开设置，推荐填入 DeepSeek / Gemini 或本地 Ollama）！",
+      "🔑 请先接入视觉模型 API（已自动为你打开设置，推荐填入 DeepSeek / Gemini 等在线视觉 API）！",
       "err"
     );
     await openSettings(true);
     showToast("settings-msg", "👇 请选择服务商并粘贴你的 API Key，点「🔌 测试识图」后「💾 安全保存」即可开始使用。", "info");
     return false;
+  }
+
+  function renderBuiltinPickerGrid() {
+    const cat = state.builtinCatalog;
+    const fidBar = $('[data-role="builtin-fidelity-bar"]');
+    const bar = $('[data-role="builtin-franchise-bar"]');
+    const grid = $('[data-role="builtin-char-grid"]');
+    if (!cat || !bar || !grid) return;
+
+    if (fidBar) {
+      const tiers = [
+        ["all", `全部 (${cat.total || 0})`],
+        ["high", `🟢 高度还原 (${cat.high_count || 0})`],
+        ["medium", `🟡 中度还原 (${cat.medium_count || 0})`],
+      ];
+      fidBar.innerHTML = tiers
+        .map(
+          ([k, lbl]) =>
+            `<button type="button" class="rsl-chip ${state.builtinFidelityFilter === k ? "on" : ""}" data-act="builtin-fidelity" data-fidelity="${k}">${lbl}</button>`
+        )
+        .join("");
+    }
+
+    const franchises = ["全部", ...(cat.franchises || [])];
+    bar.innerHTML = franchises
+      .map(
+        (fr) =>
+          `<button type="button" class="rsl-chip ${state.builtinFranchiseFilter === fr ? "on" : ""}" data-act="builtin-franchise" data-franchise="${escapeHtml(fr)}">${escapeHtml(fr)}</button>`
+      )
+      .join("");
+
+    const kw = ($('[data-in="builtin_char_filter"]')?.value || "").trim().toLowerCase();
+    const filtered = (cat.items || []).filter((it) => {
+      if (state.builtinFidelityFilter !== "all" && (it.fidelity || "high") !== state.builtinFidelityFilter) {
+        return false;
+      }
+      const grp = it.group || it.franchise_zh;
+      if (state.builtinFranchiseFilter !== "全部" && grp !== state.builtinFranchiseFilter) {
+        return false;
+      }
+      if (!kw) return true;
+      const hay = [it.name_zh, it.name_en, it.franchise_zh, it.franchise_en, ...(it.aliases || [])]
+        .join(" ")
+        .toLowerCase();
+      return hay.includes(kw);
+    });
+
+    if (!filtered.length) {
+      grid.innerHTML = `<span style="font-size:11px; color:#94a3b8; padding:4px;">内置角色库（高度/中度）未找到该角色——请在上方输入框点「🔍 查找」直出 C 站下载链！</span>`;
+      return;
+    }
+    grid.innerHTML = filtered
+      .map((it) => {
+        const isMed = it.fidelity === "medium";
+        const dot = isMed ? "🟡" : "🟢";
+        const cls = isMed ? "rsl-char-chip tier-medium" : "rsl-char-chip tier-high";
+        return `<button type="button" class="${cls}" data-act="pick-builtin-char" data-cid="${escapeHtml(it.id)}" title="[${escapeHtml(it.fidelity_label || "高度还原")}] ${escapeHtml(it.franchise_zh)} · ${escapeHtml(it.hair_eye_lock)}">${dot} ${escapeHtml(it.name_zh)}</button>`;
+      })
+      .join("");
+  }
+
+  async function ensureBuiltinCatalogLoaded() {
+    if (state.builtinCatalog) {
+      renderBuiltinPickerGrid();
+      return;
+    }
+    const grid = $('[data-role="builtin-char-grid"]');
+    if (grid) grid.innerHTML = `<span style="font-size:11px; color:#94a3b8;">加载内置角色库...</span>`;
+    try {
+      const res = await apiGet("/refstyle/builtin_characters");
+      if (res?.ok) {
+        state.builtinCatalog = res;
+        renderBuiltinPickerGrid();
+      }
+    } catch {
+      if (grid) grid.innerHTML = `<span style="font-size:11px; color:#fda4af;">加载失败，请确认 ComfyUI 已重启。</span>`;
+    }
   }
 
   function renderCharacterMatchCard(cm) {
@@ -1132,9 +1846,12 @@ function renderRefStylePanel(container) {
     const charBadge = $('[data-role="char-badge"]');
     charList.innerHTML = "";
     state.editedCharMatches = [];
+    state.editedBuiltinChars = [];
     state.naiCharTags = [];
+    charCard.classList.remove("rsl-hidden");
     if (!cm) {
-      charCard.classList.add("rsl-hidden");
+      charBadge.className = "rsl-pill rsl-pill-slot";
+      charBadge.textContent = "内置速选";
       return;
     }
     if (cm.ok === false) {
@@ -1144,16 +1861,26 @@ function renderRefStylePanel(container) {
     } else if (!cm.has_known_character || !(cm.characters || []).length) {
       charBadge.className = "rsl-pill rsl-pill-slot";
       charBadge.textContent = "原创 / 无IP角色";
-      charList.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">未识别到已知游戏/动漫角色（如需指定可在下方输入）。</div>`;
+      charList.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">未识别到已知游戏/动漫角色（如需指定可在下方搜索或从内置库点选）。</div>`;
     } else {
       const foundCnt = cm.characters.filter((c) => c.status === "found_local" && c.local_lora).length;
+      const builtinCnt = cm.characters.filter((c) => c.status === "builtin_native" && c.builtin_char).length;
       const naiTagCnt = cm.characters.filter((c) => c.status === "nai_tag").length;
       if (naiTagCnt > 0) {
         charBadge.className = "rsl-pill rsl-pill-ok";
         charBadge.textContent = `NAI 标签 ${naiTagCnt} 个`;
+      } else if (foundCnt > 0 && builtinCnt > 0) {
+        charBadge.className = "rsl-pill rsl-pill-ok";
+        charBadge.textContent = `本地 ${foundCnt} · 内置 ${builtinCnt}`;
+      } else if (foundCnt > 0) {
+        charBadge.className = "rsl-pill rsl-pill-ok";
+        charBadge.textContent = `本地 LoRA ${foundCnt} 个`;
+      } else if (builtinCnt > 0) {
+        charBadge.className = "rsl-pill rsl-pill-ok";
+        charBadge.textContent = `✨ 内置强识别 ${builtinCnt} 个`;
       } else {
-        charBadge.className = `rsl-pill ${foundCnt > 0 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
-        charBadge.textContent = foundCnt > 0 ? `本地命中 ${foundCnt} 个` : "本地未装 · 已找链";
+        charBadge.className = "rsl-pill rsl-pill-warn";
+        charBadge.textContent = "未安装 · 已查 C 站";
       }
 
       for (const ch of cm.characters) {
@@ -1180,6 +1907,66 @@ function renderRefStylePanel(container) {
               </div>
             ` : ""}
           `;
+          charList.appendChild(box);
+        } else if (ch.status === "builtin_native" && ch.builtin_char) {
+          const bc = ch.builtin_char;
+          const bIdx = state.editedBuiltinChars.length;
+          const isMed = bc.fidelity === "medium";
+          state.editedBuiltinChars.push({
+            id: bc.id,
+            nameZh: bc.name_zh || ch.name_zh,
+            nameEn: bc.name_en || ch.name_en,
+            fidelity: bc.fidelity || "high",
+            checked: true,
+            includeOutfit: true,
+            promptWithOutfit: bc.prompt_with_outfit || bc.identity_anchor || "",
+            promptIdentityOnly: bc.prompt_identity_only || bc.identity_anchor || "",
+          });
+          const box = document.createElement("div");
+          box.style.cssText = isMed
+            ? "background:#1e1910; border:1px solid rgba(251,191,36,0.55); border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:6px;"
+            : "background:#0e1a28; border:1px solid rgba(56,189,248,0.55); border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:6px;";
+          const forceQuery = bc.name_en || bc.name_zh || ch.name_zh;
+          const pillCls = isMed ? "rsl-pill rsl-pill-warn" : "rsl-pill rsl-pill-ok";
+          const pillTxt = isMed ? "🟡 中度还原 · 可选 LoRA" : "🟢 高度还原 · 免 LoRA";
+          const nameColor = isMed ? "#fde68a" : "#7dd3fc";
+          const boxBorder = isMed ? "#4d3a15" : "#1e3a5f";
+          const boxTextColor = isMed ? "#fef3c7" : "#bae6fd";
+          box.innerHTML = `
+            <div class="rsl-lora-head">
+              <label class="rsl-check-row" style="gap:5px;">
+                <input type="checkbox" data-bcheck="${bIdx}" checked />
+                <span class="rsl-lora-name" style="color:${nameColor};">${escapeHtml(titleStr)}</span>
+              </label>
+              <span class="${pillCls}">${pillTxt}</span>
+            </div>
+            <div class="rsl-lora-meta">
+              <b style="color:${boxTextColor};">${escapeHtml(franStr || "内置角色")}</b> · ${escapeHtml(bc.hair_eye_lock || "")}
+            </div>
+            <label class="rsl-check-row" style="font-size:11px; color:#cbd5e1;">
+              <input type="checkbox" data-boutfit="${bIdx}" checked />
+              <span>附带原作服装（取消勾选则仅保留脸/发/瞳特征，方便自由换装）</span>
+            </label>
+            <div data-bprompt="${bIdx}" style="background:#09101a; border:1px solid ${boxBorder}; border-radius:6px; padding:6px 7px; font-size:11px; color:${boxTextColor}; line-height:1.4; word-break:break-word; user-select:all;">${escapeHtml(bc.prompt_with_outfit || bc.identity_anchor || "")}</div>
+            <div class="rsl-btn-row" style="gap:5px;">
+              <button class="rsl-btn rsl-btn-sm" data-act="builtin-copy" data-bidx="${bIdx}">📋 复制角色词</button>
+              <button class="rsl-btn rsl-btn-sm" data-act="builtin-to-pw" data-bidx="${bIdx}">+ 插入工坊</button>
+              <button class="rsl-btn rsl-btn-sm" style="${isMed ? "border-color:rgba(251,191,36,0.55); color:#fde68a;" : ""}" data-act="char-force-civitai" data-query="${escapeHtml(forceQuery)}" title="去 C 站严格搜索适配当前底模的专用角色 LoRA 直链">🌐 ${isMed ? "搜 C 站 LoRA 增强" : "搜 C 站 LoRA"}</button>
+            </div>
+          `;
+          box.querySelector(`[data-bcheck="${bIdx}"]`).addEventListener("change", (ev) => {
+            state.editedBuiltinChars[bIdx].checked = ev.target.checked;
+          });
+          box.querySelector(`[data-boutfit="${bIdx}"]`).addEventListener("change", (ev) => {
+            const on = ev.target.checked;
+            state.editedBuiltinChars[bIdx].includeOutfit = on;
+            const pEl = box.querySelector(`[data-bprompt="${bIdx}"]`);
+            if (pEl) {
+              pEl.textContent = on
+                ? state.editedBuiltinChars[bIdx].promptWithOutfit
+                : state.editedBuiltinChars[bIdx].promptIdentityOnly;
+            }
+          });
           charList.appendChild(box);
         } else if (ch.status === "found_local" && ch.local_lora) {
           const loc = ch.local_lora;
@@ -1424,7 +2211,7 @@ function renderRefStylePanel(container) {
           <div>
             <div class="rsl-lora-name">${escapeHtml(item.name)}</div>
             <div class="rsl-lora-meta">
-              ${escapeHtml(item.base_model)} · ${escapeHtml(item.size_mb)}MB · 下载 ${escapeHtml(item.downloads)}
+              <b style="color:#6ee7b7;">${escapeHtml(item.base_model)}</b> · ${escapeHtml(item.size_mb)}MB · 下载 ${escapeHtml(item.downloads)}
               ${tw ? `<br/>触发词: <span style="color:#93c5fd;">${escapeHtml(tw)}</span>` : ""}
             </div>
             <div class="rsl-btn-row" style="margin-top:4px;">
@@ -1481,12 +2268,22 @@ function renderRefStylePanel(container) {
 
   const pwEditor = $('[data-pw="editor"]');
 
+  function getActiveBuiltinCharPrompts() {
+    return (state.editedBuiltinChars || [])
+      .filter((b) => b.checked)
+      .map((b) => (b.includeOutfit ? b.promptWithOutfit : b.promptIdentityOnly))
+      .filter(Boolean);
+  }
+
   function getCheckedTriggersString() {
     const checked = [
       ...state.editedCharMatches.filter((m) => m.checked),
       ...state.editedMatches.filter((m) => m.checked),
     ];
     const trigs = [];
+    for (const bp of getActiveBuiltinCharPrompts()) {
+      if (bp && !trigs.includes(bp)) trigs.push(bp);
+    }
     for (const nt of state.naiCharTags || []) {
       if (nt && !trigs.includes(nt)) trigs.push(nt);
     }
@@ -1501,6 +2298,57 @@ function renderRefStylePanel(container) {
     return trigs.join(", ");
   }
 
+  async function runCharacterLookup(queryStr, forceCivitai = false, triggerBtn = null) {
+    const q = String(queryStr || "").trim();
+    if (!q) {
+      showToast("main-msg", "请输入角色或组合名（如：芙宁娜 / 知更鸟 / 妄想天使）。", "err");
+      return;
+    }
+    const bm = getSelectedBaseModelInfo();
+    if (triggerBtn) triggerBtn.disabled = true;
+    showToast(
+      "main-msg",
+      forceCivitai
+        ? `🌐 正在去 C 站严格搜索「${q}」的 ${bm.displayName} LoRA 直链...`
+        : `🔍 正在按「${bm.displayName}」查找「${q}」（本地优先 → 内置强识别 → C 站直链）...`,
+      "info"
+    );
+    try {
+      const res = await apiPost("/refstyle/character_lookup", {
+        query: q,
+        base_model: bm.id,
+        custom_base_model: bm.customName,
+        force_civitai: Boolean(forceCivitai),
+      });
+      if (res.ok) {
+        renderCharacterMatchCard(res);
+        const tokStr = recordAndFormatTokens(res.token_usage);
+        showToast("main-msg", `${res.report || "✅ 查找完成。"}${tokStr}`, "ok");
+      } else {
+        showToast("main-msg", res.error || res.report || "查找失败", "err");
+      }
+    } catch (e) {
+      showToast("main-msg", `查找异常：${e}`, "err");
+    } finally {
+      if (triggerBtn) triggerBtn.disabled = false;
+    }
+  }
+
+  $('[data-role="builtin-picker-details"]')?.addEventListener("toggle", (ev) => {
+    if (ev.target.open) {
+      ensureBuiltinCatalogLoaded();
+    }
+  });
+  $('[data-in="builtin_char_filter"]')?.addEventListener("input", () => {
+    renderBuiltinPickerGrid();
+  });
+  $('[data-in="char_manual_query"]')?.addEventListener("keydown", (ev) => {
+    if (ev.key === "Enter") {
+      ev.preventDefault();
+      runCharacterLookup($('[data-in="char_manual_query"]').value, false);
+    }
+  });
+
   $('[data-cfg="active_provider"]').addEventListener("change", (ev) => {
     populateProviderForm(ev.target.value);
   });
@@ -1510,7 +2358,44 @@ function renderRefStylePanel(container) {
     try {
       localStorage.setItem("rsl_base_model", bm.id);
     } catch {}
+    // Smartly suggest matching resolution tier for SD1.5 vs 1K/1.5K models
+    if (bm.id === "sd15" && state.arTier !== "sd15") {
+      state.arTier = "sd15";
+      const p = ASPECT_RATIO_PRESETS.find((x) => x.id === state.arId);
+      if (p) {
+        const [nw, nh] = p.sizes.sd15;
+        setAspectDimensions(nw, nh, p.id, state.arAutoSync, true);
+      } else {
+        renderAspectRatioGrid();
+      }
+      updateRefImageMetaBar();
+    } else if (bm.id !== "sd15" && state.arTier === "sd15") {
+      state.arTier = "1k";
+      const p = ASPECT_RATIO_PRESETS.find((x) => x.id === state.arId);
+      if (p) {
+        const [nw, nh] = p.sizes["1k"];
+        setAspectDimensions(nw, nh, p.id, state.arAutoSync, true);
+      } else {
+        renderAspectRatioGrid();
+      }
+      updateRefImageMetaBar();
+    }
     syncBaseModelUI(true);
+  });
+
+  $('[data-in="ar_width"]')?.addEventListener("change", () => {
+    const w = Number($('[data-in="ar_width"]').value || state.arWidth);
+    const h = Number($('[data-in="ar_height"]').value || state.arHeight);
+    setAspectDimensions(w, h, "", state.arAutoSync, false);
+  });
+  $('[data-in="ar_height"]')?.addEventListener("change", () => {
+    const w = Number($('[data-in="ar_width"]').value || state.arWidth);
+    const h = Number($('[data-in="ar_height"]').value || state.arHeight);
+    setAspectDimensions(w, h, "", state.arAutoSync, false);
+  });
+  $('[data-in="ar_auto_sync"]')?.addEventListener("change", (ev) => {
+    state.arAutoSync = Boolean(ev.target.checked);
+    saveAspectPrefs();
   });
 
   $('[data-in="custom_base_model"]').addEventListener("input", () => {
@@ -1537,6 +2422,65 @@ function renderRefStylePanel(container) {
     } else if (act === "check-update") {
       showToast("main-msg", "🔄 正在检查 GitHub 最新版本...", "info");
       await checkForUpdates(true);
+    } else if (act === "scroll-ar") {
+      $('[data-role="aspect-card"]')?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      updateCanvasResolutionBadge();
+    } else if (act === "ar-tier") {
+      const tier = btn.getAttribute("data-tier") || "1k";
+      state.arTier = tier;
+      const preset = ASPECT_RATIO_PRESETS.find((p) => p.id === state.arId);
+      if (preset && preset.sizes[tier]) {
+        const [nw, nh] = preset.sizes[tier];
+        setAspectDimensions(nw, nh, preset.id, state.arAutoSync, true);
+      } else {
+        const [nw, nh] = computeAlignedResolution(state.arWidth, state.arHeight, tier);
+        setAspectDimensions(nw, nh, "", state.arAutoSync, true);
+      }
+      updateRefImageMetaBar();
+    } else if (act === "ar-pick") {
+      const arid = btn.getAttribute("data-arid") || "2:3";
+      const preset = ASPECT_RATIO_PRESETS.find((p) => p.id === arid);
+      if (preset) {
+        const [nw, nh] = preset.sizes[state.arTier] || preset.sizes["1k"];
+        setAspectDimensions(nw, nh, preset.id, state.arAutoSync, false);
+      }
+    } else if (act === "ar-swap") {
+      setAspectDimensions(state.arHeight, state.arWidth, "", state.arAutoSync, false);
+    } else if (act === "ar-match-ref") {
+      if (!state.refNaturalW || !state.refNaturalH) {
+        showToast("ar-msg", "请先放入参考图。", "info");
+        return;
+      }
+      const [nw, nh] = computeAlignedResolution(state.refNaturalW, state.refNaturalH, state.arTier);
+      setAspectDimensions(nw, nh, "", true, false);
+    } else if (act === "ar-read-canvas") {
+      const r = readResolutionFromCanvas();
+      if (r.ok) {
+        setAspectDimensions(r.width, r.height, "", false, true);
+        showToast("ar-msg", `📥 已读取画布「${r.nodeName}」当前尺寸：${r.width}×${r.height}`, "ok");
+      } else {
+        showToast("ar-msg", r.message, "err");
+      }
+    } else if (act === "ar-apply-canvas") {
+      const w = Number($('[data-in="ar_width"]')?.value || state.arWidth);
+      const h = Number($('[data-in="ar_height"]')?.value || state.arHeight);
+      setAspectDimensions(w, h, "", true, false);
+    } else if (act === "toggle-framing") {
+      const fid = btn.getAttribute("data-fid") || "";
+      if (!fid) return;
+      const shotGroup = ["closeup", "halfbody", "fullbody"];
+      const angleGroup = ["highangle", "lowangle"];
+      if (state.activeFramingIds.includes(fid)) {
+        state.activeFramingIds = state.activeFramingIds.filter((x) => x !== fid);
+      } else {
+        if (shotGroup.includes(fid)) {
+          state.activeFramingIds = state.activeFramingIds.filter((x) => !shotGroup.includes(x));
+        } else if (angleGroup.includes(fid)) {
+          state.activeFramingIds = state.activeFramingIds.filter((x) => !angleGroup.includes(x));
+        }
+        state.activeFramingIds.push(fid);
+      }
+      renderFramingChips();
     } else if (act === "clear-vlm-key") {
       const pid = $('[data-cfg="active_provider"]').value;
       const res = await apiPost("/refstyle/config", { providers: { [pid]: { api_key: "__CLEAR__" } } });
@@ -1613,6 +2557,10 @@ function renderRefStylePanel(container) {
         btn.disabled = false;
       }
     } else if (act === "index") {
+      if (state.backendOutdated) {
+        showToast("main-msg", `⚠️ 当前 ComfyUI 后台仍是旧版代码，请先彻底关闭并重启 ComfyUI 后再按底模扫库！`, "err");
+        return;
+      }
       const bm = getSelectedBaseModelInfo();
       if (bm.mode === "nai_prompt") {
         showToast("main-msg", "✨ 当前为 NAI (NovelAI) 画师串模式，无需扫描本地 LoRA，直接拖入参考图识别即可。", "info");
@@ -1639,6 +2587,14 @@ function renderRefStylePanel(container) {
         btn.disabled = false;
       }
     } else if (act === "match") {
+      if (state.backendOutdated) {
+        showToast(
+          "main-msg",
+          `⚠️ ComfyUI 后台尚未重启（仍是旧版 Python 代码），多底模隔离无法生效！请先彻底关闭 ComfyUI 进程并重新启动，再强刷页面（Ctrl+Shift+R）。`,
+          "err"
+        );
+        return;
+      }
       if (!state.imageB64) {
         showToast("main-msg", "请先点击、拖入或 Ctrl+V 粘贴一张参考图！", "err");
         return;
@@ -1701,31 +2657,40 @@ function renderRefStylePanel(container) {
         btn.disabled = false;
       }
     } else if (act === "char-lookup") {
-      const q = $('[data-in="char_manual_query"]').value.trim();
-      if (!q) {
-        showToast("main-msg", "请输入角色或组合名（如：妄想天使 / 知更鸟 / 守岸人）。", "err");
-        return;
+      await runCharacterLookup($('[data-in="char_manual_query"]').value, false, btn);
+    } else if (act === "pick-builtin-char") {
+      const cid = btn.getAttribute("data-cid") || "";
+      if (cid) {
+        const det = $('[data-role="builtin-picker-details"]');
+        if (det) det.open = false;
+        await runCharacterLookup(cid, false, btn);
       }
-      const bm = getSelectedBaseModelInfo();
-      btn.disabled = true;
-      showToast("main-msg", `🔍 正在按「${bm.displayName}」查找「${q}」...`, "info");
-      try {
-        const res = await apiPost("/refstyle/character_lookup", {
-          query: q,
-          base_model: bm.id,
-          custom_base_model: bm.customName,
-        });
-        if (res.ok) {
-          renderCharacterMatchCard(res);
-          const tokStr = recordAndFormatTokens(res.token_usage);
-          showToast("main-msg", `${res.report || "✅ 查找完成。"}${tokStr}`, "ok");
-        } else {
-          showToast("main-msg", res.error || res.report || "查找失败", "err");
+    } else if (act === "builtin-franchise") {
+      state.builtinFranchiseFilter = btn.getAttribute("data-franchise") || "全部";
+      renderBuiltinPickerGrid();
+    } else if (act === "builtin-fidelity") {
+      state.builtinFidelityFilter = btn.getAttribute("data-fidelity") || "all";
+      renderBuiltinPickerGrid();
+    } else if (act === "char-force-civitai") {
+      const q = btn.getAttribute("data-query") || "";
+      await runCharacterLookup(q, true, btn);
+    } else if (act === "builtin-copy" || act === "builtin-to-pw") {
+      const bIdx = Number(btn.getAttribute("data-bidx"));
+      const item = state.editedBuiltinChars[bIdx];
+      if (!item) return;
+      const txt = item.includeOutfit ? item.promptWithOutfit : item.promptIdentityOnly;
+      if (!txt) return;
+      if (act === "builtin-copy") {
+        try {
+          await navigator.clipboard.writeText(txt);
+          showToast("main-msg", `📋 已复制「${item.nameZh}」高还原角色词！`, "ok");
+        } catch {
+          showToast("main-msg", `请手动复制：${txt}`, "info");
         }
-      } catch (e) {
-        showToast("main-msg", `查找异常：${e}`, "err");
-      } finally {
-        btn.disabled = false;
+      } else {
+        const cur = pwEditor.value.trim();
+        pwEditor.value = cur ? `${txt}, ${cur}` : txt;
+        showToast("pw-msg", `✅ 已将「${item.nameZh}」原生角色锚点写入工坊！`, "ok");
       }
     } else if (act === "nai-copy-full" || act === "nai-copy-artists" || act === "nai-copy-neg") {
       const nr = state.lastNaiRecipe || {};
@@ -1835,7 +2800,7 @@ function renderRefStylePanel(container) {
           style_mode: $('[data-pw="style_mode"]').value,
           reverse_scope: scope,
           triggers: scope === "full" ? getCheckedTriggersString() : "",
-          extra_instruction: $('[data-pw="instruction"]').value.trim(),
+          extra_instruction: buildCombinedPromptInstruction(),
           base_model: bm.id,
           custom_base_model: bm.customName,
         });
@@ -1879,7 +2844,7 @@ function renderRefStylePanel(container) {
           style_mode: apiAct === "translate_en" ? "natural_en" : $('[data-pw="style_mode"]').value,
           image_b64: apiAct === "fuse_ref" ? state.imageB64 : "",
           triggers: getCheckedTriggersString(),
-          user_instruction: $('[data-pw="instruction"]').value.trim(),
+          user_instruction: buildCombinedPromptInstruction(),
           base_model: bm.id,
           custom_base_model: bm.customName,
         });
@@ -1910,13 +2875,30 @@ function renderRefStylePanel(container) {
         msgs.push(lr.message);
         if (!lr.ok) allOk = false;
       }
-      if (pwEditor.value.trim()) {
-        const pr = writePromptToCanvas(pwEditor.value);
+      let finalPrompt = pwEditor.value.trim();
+      const builtinPrompts = getActiveBuiltinCharPrompts();
+      if (builtinPrompts.length > 0) {
+        const missingBuiltins = builtinPrompts.filter(
+          (bp) => !finalPrompt.toLowerCase().includes(bp.slice(0, 32).toLowerCase())
+        );
+        if (missingBuiltins.length > 0) {
+          finalPrompt = finalPrompt ? `${missingBuiltins.join(", ")}, ${finalPrompt}` : missingBuiltins.join(", ");
+          pwEditor.value = finalPrompt;
+        }
+      }
+      if (finalPrompt) {
+        const pr = writePromptToCanvas(finalPrompt);
         msgs.push(pr.message);
         if (!pr.ok) allOk = false;
       }
+      // Also sync the chosen Aspect Ratio / Resolution directly onto the canvas Latent node!
+      const arRes = applyResolutionToCanvas(state.arWidth, state.arHeight);
+      if (arRes.ok) {
+        msgs.push(arRes.message);
+        updateCanvasResolutionBadge();
+      }
       if (!msgs.length) {
-        showToast("pw-msg", "请先识别勾选 LoRA 或输入提示词。", "err");
+        showToast("pw-msg", "请先识别勾选 LoRA、输入提示词或选择画幅。", "err");
       } else {
         showToast("pw-msg", msgs.join("\n"), allOk ? "ok" : "err");
       }
@@ -1935,8 +2917,17 @@ function renderRefStylePanel(container) {
     }
   });
 
+  renderAspectRatioGrid();
+  renderFramingChips();
   refreshStatus();
   checkForUpdates();
+  // Sync initial canvas resolution badge cleanly once ComfyUI finishes restoring the workflow graph
+  setTimeout(() => {
+    const cr = readResolutionFromCanvas();
+    if (cr.ok) {
+      updateCanvasResolutionBadge();
+    }
+  }, 900);
 }
 
 app.registerExtension({

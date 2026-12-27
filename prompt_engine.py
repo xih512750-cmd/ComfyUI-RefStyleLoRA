@@ -46,10 +46,10 @@ _FORMAT_GUIDES = {
         "依次自然融合主体动作神态、服装材质、镜头构图、环境场景、光影阴影、色彩氛围与画风笔触。"
     ),
     "moss_tags": (
-        "Output a structured prompt tailored for OpenMOSS MOSS-Image (5B DiT + Qwen text encoder) following the official "
-        "tag order: Quality -> Score -> Meta -> Year -> Character -> Series -> @artist -> General visual tags "
-        "(e.g. `masterpiece, best quality, high aesthetic, newest, 1girl, character_name, series_name, @artist_style, ...`), "
-        "optionally ending with 1 concise natural-language lighting & composition sentence for Qwen encoder nuance. "
+        "Output a prompt optimized for OpenMOSS MOSS-Image (5B DiT + Qwen3.5-9B text encoder): "
+        "combine concise structured tags (`Quality -> Score -> Meta -> Year -> Character -> Series -> @artist -> General`) "
+        "with rich natural-language sentences describing spatial layout, lighting, materials, color palette, and brushwork "
+        "(MOSS-Image excels at descriptive natural prose; wrap any literal in-image text in double quotes). "
         "Omit Character/Series when style-only scope is requested."
     ),
     "nai_artist": (

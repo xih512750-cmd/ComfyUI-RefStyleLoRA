@@ -272,7 +272,12 @@ def _read_safetensors_meta(path: Path) -> Dict[str, Any]:
                 return {}
             hdr = json.loads(f.read(hlen).decode("utf-8"))
             meta = hdr.get("__metadata__")
-            return meta if isinstance(meta, dict) else {}
+            out = dict(meta) if isinstance(meta, dict) else {}
+            # Capture a tiny sample of tensor keys (0 extra I/O) to identify stripped-metadata LoRAs
+            sample_keys = [k for k in hdr.keys() if k != "__metadata__"][:24]
+            if sample_keys:
+                out["_rsl_tensor_keys_sample"] = sample_keys
+            return out
     except Exception:
         return {}
 
@@ -389,6 +394,18 @@ def detect_lora_base_model(
         det = _classify_base_model_text(joined, strict_tokens=True)
         if det != "unknown":
             return det, sc_base or meta_parts[0]
+
+    # 2.5) Tensor-key & PEFT adapter architectural fingerprint (catches stripped-metadata LoRAs!)
+    tkeys = st_meta.get("_rsl_tensor_keys_sample") or []
+    adapter_meta_txt = str(st_meta.get("lora_adapter_metadata") or "")
+    arch_blob = (" ".join(str(k) for k in tkeys) + " " + adapter_meta_txt).lower()
+    if arch_blob.strip():
+        # Krea 2 unique DiT module signatures (`text_fusion`, `attn.gate`, `attn_gate`, `time_mod_proj`)
+        if any(sig in arch_blob for sig in ("text_fusion", "attn.gate", "attn_gate", "time_mod_proj")):
+            return "krea2", sc_base or "Krea 2 (Tensor Arch)"
+        # Flux.1 DiT double_blocks + single_blocks signature
+        if "double_blocks" in arch_blob and "single_blocks" in arch_blob:
+            return "flux", sc_base or "Flux (Tensor Arch)"
 
     # 3) Path & filename keywords
     det_path = _classify_base_model_text(rel_posix, strict_tokens=False)

@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-PLUGIN_VERSION = "1.2.0"
+PLUGIN_VERSION = "1.4.0"
 GITHUB_REPO_SLUG = "xih512750-cmd/ComfyUI-RefStyleLoRA"
 TEMPLATE_CONFIG_PATH = PLUGIN_DIR / "config.example.json"
 LEGACY_LOCAL_CONFIG_PATH = PLUGIN_DIR / "config.json"
@@ -55,21 +55,23 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "Krea 2",
         "mode": "lora",
         "civitai_base": "Krea 2",
+        "civitai_bases": ["Krea 2", "Krea 2 Turbo"],
         "default_prompt_mode": "natural_en",
         "enable_krea2_catalog": True,
         "extra_search_platforms": False,
-        "aliases": ["krea 2", "krea2", "krea-2", "krea_2", "krea"],
+        "aliases": ["krea 2", "krea2", "krea-2", "krea_2", "krea", "krea 2 turbo"],
     },
     {
         "id": "moss",
         "label": "MOSS-Image",
         "display_name": "MOSS-Image",
         "mode": "lora",
-        "civitai_base": "All",
+        "civitai_base": "MOSS Image",
+        "civitai_bases": ["MOSS Image"],
         "default_prompt_mode": "moss_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": True,
-        "aliases": ["moss-image", "moss_image", "mossimage", "moss", "openmoss"],
+        "aliases": ["moss-image", "moss image", "moss_image", "mossimage", "moss", "openmoss"],
     },
     {
         "id": "nai",
@@ -77,6 +79,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "NAI (NovelAI V4/V4.5)",
         "mode": "nai_prompt",
         "civitai_base": "All",
+        "civitai_bases": [],
         "default_prompt_mode": "nai_artist",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -88,6 +91,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "Illustrious",
         "mode": "lora",
         "civitai_base": "Illustrious",
+        "civitai_bases": ["Illustrious"],
         "default_prompt_mode": "danbooru_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -99,6 +103,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "NoobAI",
         "mode": "lora",
         "civitai_base": "NoobAI",
+        "civitai_bases": ["NoobAI"],
         "default_prompt_mode": "danbooru_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -110,6 +115,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "Pony",
         "mode": "lora",
         "civitai_base": "Pony",
+        "civitai_bases": ["Pony"],
         "default_prompt_mode": "danbooru_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -121,6 +127,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "Flux.1 D",
         "mode": "lora",
         "civitai_base": "Flux.1 D",
+        "civitai_bases": ["Flux.1 D", "Flux.1 S"],
         "default_prompt_mode": "natural_en",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -132,6 +139,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "SDXL 1.0",
         "mode": "lora",
         "civitai_base": "SDXL 1.0",
+        "civitai_bases": ["SDXL 1.0"],
         "default_prompt_mode": "danbooru_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -142,11 +150,12 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "label": "Z-Image / Qwen",
         "display_name": "Z-Image / Qwen",
         "mode": "lora",
-        "civitai_base": "All",
+        "civitai_base": "ZImageTurbo",
+        "civitai_bases": ["ZImageTurbo", "ZImageBase", "Qwen", "Qwen 2.1"],
         "default_prompt_mode": "natural_en",
         "enable_krea2_catalog": False,
         "extra_search_platforms": True,
-        "aliases": ["z-image / qwen", "z-image", "z_image", "zimage", "qwen", "qwen-image", "qwen_image"],
+        "aliases": ["z-image / qwen", "z-image", "z_image", "zimage", "zimageturbo", "zimagebase", "qwen", "qwen-image", "qwen_image"],
     },
     {
         "id": "sd15",
@@ -154,6 +163,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "SD 1.5",
         "mode": "lora",
         "civitai_base": "SD 1.5",
+        "civitai_bases": ["SD 1.5"],
         "default_prompt_mode": "danbooru_tags",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -165,6 +175,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "All",
         "mode": "lora",
         "civitai_base": "All",
+        "civitai_bases": [],
         "default_prompt_mode": "natural_en",
         "enable_krea2_catalog": False,
         "extra_search_platforms": False,
@@ -176,6 +187,7 @@ BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
         "display_name": "Custom",
         "mode": "lora",
         "civitai_base": "All",
+        "civitai_bases": [],
         "default_prompt_mode": "natural_en",
         "enable_krea2_catalog": False,
         "extra_search_platforms": True,
@@ -232,7 +244,12 @@ def resolve_base_model_spec(base_model: str = "krea2", custom_name: str = "") ->
         cname = custom_clean or "Custom"
         spec["display_name"] = cname
         spec["custom_name"] = cname
-        spec["civitai_base"] = cname if cname.lower() not in ("custom", "all", "") else "All"
+        if cname.lower() not in ("custom", "all", ""):
+            spec["civitai_base"] = cname
+            spec["civitai_bases"] = [cname]
+        else:
+            spec["civitai_base"] = "All"
+            spec["civitai_bases"] = []
         spec["extra_search_platforms"] = True
     else:
         spec["custom_name"] = ""

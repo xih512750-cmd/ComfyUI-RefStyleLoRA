@@ -1,20 +1,21 @@
 """
-Online VLM Style Extraction, Hybrid Visual Rerank & Civitai Fallback Search.
+Online Visual Style Review (6-Dimension Breakdown), Multi-Provider VLM Client
+& Civitai Fallback Search for ComfyUI-RefStyleLoRA.
 
 Features:
 1. Pure `requests` multimodal VLM client supporting:
-   - OpenAI-compatible Chat Completions (DeepSeek `deepseek-flash`, dsh, SiliconFlow, Zhipu, Gemini compat, custom)
+   - OpenAI-compatible Chat Completions (DeepSeek `deepseek-flash`, Google Gemini Official,
+     DSH / third-party relays, SiliconFlow, Zhipu, custom)
    - Native Ollama `/api/chat` (local Qwen3-VL / LLaVA without API key)
-   - Never logs or leaks plaintext API keys; clear diagnostics if a text-only model is chosen.
-2. Two online strategies:
-   - `fallback_only`: Only invoked when local CSD fit_score < fallback_threshold.
-     Extracts structured style keywords (`broad_tags`, `specific_terms`, `style_prompt`) ->
-     searches Civitai REST API (strictly omitting `page` when `query` is used) ->
-     concurrently fetches up to 2 SFW preview images per candidate ->
-     reranks with local CSD ViT-L/14 (Max-Pooling) -> returns Top 5.
-   - `hybrid_rerank`: Sends Reference Image + Local Top-6 Contact Sheet to VLM for
-     human-level visual verification & weight refinement; only triggers Civitai search
-     when VLM judges local library coverage insufficient.
+   - Direct-first routing for domestic CN APIs; proxy bypass for localhost/Ollama;
+     never logs or leaks plaintext API keys.
+2. Online-First Visual Review (`hybrid_rerank_local_with_vlm`):
+   - Sends Reference Image + Stratified Local Top-16 Contact Sheet (when previews exist)
+     + Full Local Catalog (`L01..LN`, including catalog-linked & bare LoRAs) to VLM for
+     6-dimension breakdown (光影 · 色彩 · 笔触 · 画风 · 阴影 · 材质) & natural weight calibration.
+   - Automatically searches Civitai REST API (strictly omitting `page` when `query` is used)
+     when local coverage is insufficient or local library is empty, ranking candidates by
+     pure-PIL palette harmony + popularity (0 local vision model weights, 0 VRAM).
 """
 
 from __future__ import annotations
@@ -67,7 +68,7 @@ Return ONLY valid JSON (no markdown commentary) with this exact schema:
 }"""
 
 _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 配方专家。
-请像专业画师拆解参考图一样，深度观察【图1：目标参考图】，并结合【图2：部分候选 LoRA 预览图（标注 [图1]..[图{num_tiles}]）】以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 匹配。
+请像专业画师拆解参考图一样，深度观察【图1：目标参考图】{sheet_clause}以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 匹配。
 
 请严格按以下两步完成：
 第一步：**六维画风拆解**（完全忽略角色身份、性别、服装与道具，只看画面渲染本身）：
@@ -520,10 +521,11 @@ def hybrid_rerank_local_with_vlm(
     provider_override: Optional[str] = None,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Send Reference Image + Local Stratified Top-16 Contact Sheet to VLM for visual review.
+    Send Reference Image + Local Stratified Top-16 Contact Sheet (if previews exist)
+    + Full Local Catalog (`L01..LN`) to VLM for 6-dimension visual review & natural weights.
     Returns (updated_local_result, vlm_meta_dict).
     """
-    cands_sheet = (local_result.get("top_candidates") or [])[:16]
+    cands_sheet = [c for c in (local_result.get("top_candidates") or []) if c.get("has_preview")][:16]
     catalog = list(local_result.get("catalog_items") or cands_sheet)
     if not catalog:
         kw_info = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
@@ -531,8 +533,12 @@ def hybrid_rerank_local_with_vlm(
         kw_info["need_civitai"] = True
         return local_result, kw_info
 
-    sheet = style_engine.render_candidate_contact_sheet(cands_sheet or catalog[:16], max_items=16)
-    tile_by_idx = {c["index"]: ti for ti, c in enumerate(cands_sheet, 1)}
+    images_to_send: List[Image.Image] = [reference_image]
+    tile_by_idx: Dict[int, int] = {}
+    if cands_sheet:
+        sheet = style_engine.render_candidate_contact_sheet(cands_sheet, max_items=16)
+        images_to_send.append(sheet)
+        tile_by_idx = {c["index"]: ti for ti, c in enumerate(cands_sheet, 1)}
 
     cand_lines: List[str] = []
     for cid, c in enumerate(catalog, 1):
@@ -551,9 +557,14 @@ def hybrid_rerank_local_with_vlm(
         if slot_exclusive
         else "自由混搭模式：允许叠加 2 款互补画师（`artist_style`）或 2 款互补光影/胶片（`lighting_film`），权重均衡分配（如 0.20–0.55），以还原多 LoRA 复合画风。"
     )
+    sheet_clause = (
+        f"，并结合【图2：部分候选 LoRA 预览图（标注 [图1]..[图{len(cands_sheet)}]）】"
+        if cands_sheet
+        else "（当前本地均为无封面裸文件，请结合清单中的文件名、触发词与效果说明综合判断）"
+    )
     prompt = _HYBRID_RERANK_PROMPT.format(
         max_loras=max_loras,
-        num_tiles=len(cands_sheet),
+        sheet_clause=sheet_clause,
         num_catalog=len(catalog),
         slot_instruction=slot_inst,
         max_single=round(max_single_weight, 2),
@@ -563,7 +574,7 @@ def hybrid_rerank_local_with_vlm(
 
     raw = call_vlm_with_images(
         prompt,
-        [reference_image, sheet],
+        images_to_send,
         provider_override=provider_override,
         max_tokens=8192,
         timeout=120,
@@ -640,22 +651,22 @@ def hybrid_rerank_local_with_vlm(
             "slot_label": c["slot_label"],
             "strength_model": round(max(w, float(min_weight)), 2),
             "strength_clip": 0.0,
-            "raw_similarity": c["raw_similarity"],
-            "tone_similarity": c.get("tone_similarity", 0.0),
-            "composite_score": c["composite_score"],
+            "tone_similarity": c.get("tone_similarity", 0.5),
             "triggers": c.get("triggers") or [],
             "civitai_url": c.get("civitai_url"),
             "preview_paths": c.get("preview_paths") or [],
+            "preview_source": c.get("preview_source", "none"),
             "vlm_reason": str(pick.get("reason") or "").strip(),
         })
         if len(new_matches) >= max_loras:
             break
 
     updated = dict(local_result)
+    updated["local_coverage"] = coverage
+    updated["fit_score"] = round(coverage / 100.0, 3)
     if style_analysis:
         updated["style_analysis"] = style_analysis
     if new_matches:
-        # Enforce max_total_weight cap
         tot = sum(m["strength_model"] for m in new_matches)
         if tot > float(max_total_weight) and tot > 1e-6:
             ratio = float(max_total_weight) / tot
@@ -674,8 +685,8 @@ def hybrid_rerank_local_with_vlm(
         updated["needs_fallback"] = need_civitai
 
         lines = [
-            f"【RefStyle 本地识别 + VLM 六维深度终审报告】档案：{updated['profile_name']}｜本地覆盖度：{coverage}/100",
-            f"CSD 拟合度：{updated['fit_score']:.3f}｜状态：{'⚠️ 建议同步查看 C 站推荐' if need_civitai else '✅ 本地匹配达标'}",
+            f"【RefStyle 在线视觉六维终审报告】档案：{updated['profile_name']}｜匹配覆盖度：{coverage}%",
+            f"状态：{'⚠️ 建议同步查看 C 站推荐' if need_civitai else '✅ 本地画风高度契合'}",
         ]
         if style_analysis:
             lbl_map = {
@@ -692,11 +703,11 @@ def hybrid_rerank_local_with_vlm(
                     lines.append(f"• {azh}：{style_analysis[ak]}")
         lines.append("-" * 42)
         for k, m in enumerate(new_matches, 1):
-            rsn = f"\n   终审理由: {m['vlm_reason']}" if m.get("vlm_reason") else ""
+            rsn = f"\n   理由: {m['vlm_reason']}" if m.get("vlm_reason") else ""
             lines.append(
                 f"{k}. [{m['slot_label']}] {m['display_name']}\n"
                 f"   文件: {m['rel_path']}\n"
-                f"   权重: Model={m['strength_model']:.2f} / CLIP={m['strength_clip']:.2f} | CSD={m['raw_similarity']:.3f}{rsn}"
+                f"   权重: Model={m['strength_model']:.2f} / CLIP={m['strength_clip']:.2f}{rsn}"
             )
         if updated["trigger_prompt"]:
             lines.append("-" * 42)
@@ -871,18 +882,16 @@ def search_and_rerank_civitai(
     keywords: Sequence[str],
     base_model: str = "Krea 2",
     top_k: int = 5,
-    ref_style_vec: Optional[np.ndarray] = None,
     style_prompt: str = "",
 ) -> Dict[str, Any]:
     """
     Search Civitai for candidate style LoRAs matching `keywords` & `base_model`,
-    download up to 2 previews concurrently per LoRA, encode in one GPU batch via local CSD,
-    and return Top-K ranked by Max-Pooling true visual similarity.
+    download up to 2 previews concurrently per LoRA, and rank Top-K using fast pure-PIL
+    color/tone harmony + Civitai download popularity (0 local vision weights, 0 VRAM).
     """
     t0 = time.perf_counter()
     cands = _fetch_civitai_candidates(keywords, base_model=base_model, limit_per_kw=10, max_total_candidates=18)
 
-    # Graceful fallback to `All` baseModels if a very new base model returned 0 candidates
     fallback_note = ""
     if not cands and base_model and base_model.lower() != "all":
         cands = _fetch_civitai_candidates(keywords, base_model="All", limit_per_kw=10, max_total_candidates=15)
@@ -897,14 +906,13 @@ def search_and_rerank_civitai(
             "style_prompt": style_prompt,
             "results": [],
             "elapsed_sec": round(time.perf_counter() - t0, 2),
-            "report": f"【C 站在线兜底】关键词 {list(keywords)}（底模：{base_model}）未检索到可用风格 LoRA。"
+            "report": f"【C 站在线推荐】关键词 {list(keywords)}（底模：{base_model}）未检索到可用风格 LoRA。"
                       + (f"\n备用纯画风提示词：{style_prompt}" if style_prompt else ""),
         }
 
     cfg = config_manager.load_raw_config()
     proxies = config_manager.get_requests_proxies(cfg)
 
-    # Concurrent download of up to 2 preview images per candidate
     fetch_jobs: List[Tuple[int, int, str]] = []
     for ci, c in enumerate(cands):
         for pi, u in enumerate(c["preview_urls"]):
@@ -919,30 +927,22 @@ def search_and_rerank_civitai(
             if im is not None:
                 fetched_map[key] = im
 
-    # Encode all fetched candidate previews in a single local CSD GPU pass
-    enc = style_engine.get_encoder()
-    if ref_style_vec is None:
-        ref_style_vec, _ = enc.encode_single(reference_image, multiscale=True, auto_download=True)
+    ref_tone = style_engine.compute_tone_descriptor(reference_image)
+    max_dl = max((float(c.get("downloads") or 1) for c in cands), default=1.0)
 
-    flat_keys = sorted(fetched_map.keys())
-    flat_imgs = [fetched_map[k] for k in flat_keys]
-    if flat_imgs:
-        cand_vecs, _ = enc.encode_images_batch(flat_imgs, multiscale=False, auto_download=True)
-        sims = cand_vecs @ ref_style_vec
-    else:
-        sims = np.zeros((0,), dtype=np.float32)
-
-    # Max-Pooling per candidate across its downloaded previews
-    best_by_cand: Dict[int, Tuple[float, Image.Image, str]] = {}
-    for pos, (ci, pi) in enumerate(flat_keys):
-        sc = float(sims[pos])
-        if ci not in best_by_cand or sc > best_by_cand[ci][0]:
-            best_by_cand[ci] = (sc, flat_imgs[pos], cands[ci]["preview_urls"][pi])
+    best_by_cand: Dict[int, Tuple[float, float, Image.Image, str]] = {}
+    for (ci, pi), im in fetched_map.items():
+        tone_sc = style_engine.compute_tone_harmony(ref_tone, style_engine.compute_tone_descriptor(im))
+        dl_bonus = float(np.log1p(float(cands[ci].get("downloads") or 0)) / max(np.log1p(max_dl), 1.0))
+        combined = 0.72 * tone_sc + 0.28 * dl_bonus
+        if ci not in best_by_cand or combined > best_by_cand[ci][0]:
+            best_by_cand[ci] = (combined, tone_sc, im, cands[ci]["preview_urls"][pi])
 
     ranked: List[Dict[str, Any]] = []
-    for ci, (sc, best_im, best_url) in sorted(best_by_cand.items(), key=lambda kv: -kv[1][0])[:top_k]:
+    for ci, (comb, tone_sc, best_im, best_url) in sorted(best_by_cand.items(), key=lambda kv: -kv[1][0])[:top_k]:
         c = dict(cands[ci])
-        c["visual_similarity"] = round(sc, 4)
+        c["visual_similarity"] = round(comb, 4)
+        c["tone_similarity"] = round(tone_sc, 4)
         c["best_preview_url"] = _resize_civitai_url(best_url, width=384)
         c["preview_b64"] = "data:image/jpeg;base64," + _pil_to_jpeg_b64(best_im, max_side=320, quality=80)
         ranked.append(c)
@@ -958,7 +958,7 @@ def search_and_rerank_civitai(
         tw_s = f" | 触发词: {', '.join(item['trained_words'])}" if item["trained_words"] else ""
         lines.append(
             f"{rank}. {item['name']} ({item['base_model']} · {item['size_mb']}MB)\n"
-            f"   CSD视觉相似度: {item['visual_similarity']:.3f} | 下载量: {item['downloads']}{tw_s}\n"
+            f"   色调契合度: {item['visual_similarity']:.3f} | 下载量: {item['downloads']}{tw_s}\n"
             f"   页面: {item['civitai_url']}\n"
             f"   直链: {item['download_url']}"
         )
@@ -977,7 +977,6 @@ def search_and_rerank_civitai(
 def run_online_pipeline(
     reference_image: Image.Image,
     local_result: Dict[str, Any],
-    online_mode: str = "fallback_only",
     civitai_base_model: str = "Krea 2",
     max_loras: int = 8,
     max_single_weight: float = 1.00,
@@ -990,13 +989,13 @@ def run_online_pipeline(
     manual_query: str = "",
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Orchestrate online enhancement / Civitai fallback with strict graceful degradation.
-    Never crashes local generation if API key is missing, network fails, or model lacks vision.
+    Primary Online-First Visual Review + Civitai Fallback Pipeline:
+      1) If user passed manual English style keywords -> directly search Civitai (no VLM key needed).
+      2) Otherwise run full-catalog + contact-sheet 6-dimension VLM visual review (`hybrid_rerank_local_with_vlm`).
+      3) Automatically query Civitai Top-5 when local coverage is insufficient or local library is empty.
     """
-    mode = (online_mode or "fallback_only").strip().lower()
     updated_local = local_result
     vlm_meta: Dict[str, Any] = {}
-    vlm_warning = ""
 
     # 1) Optional manual keyword override (works even without VLM API key!)
     manual_kws = [x.strip() for x in re.split(r"[,;\n]+", manual_query or "") if x.strip()]
@@ -1006,86 +1005,66 @@ def run_online_pipeline(
             keywords=manual_kws[:4],
             base_model=civitai_base_model,
             top_k=5,
-            ref_style_vec=local_result.get("ref_style_vec"),
         )
+        civitai_res["triggered"] = True
         return updated_local, civitai_res
 
-    # 2) Hybrid Rerank Mode: let VLM visually inspect Reference + Local Top-6 first
-    if mode == "hybrid_rerank":
-        try:
-            updated_local, vlm_meta = hybrid_rerank_local_with_vlm(
-                reference_image,
-                local_result,
-                max_loras=max_loras,
-                max_single_weight=max_single_weight,
-                max_total_weight=max_total_weight,
-                min_weight=min_weight,
-                clip_weight_ratio=clip_weight_ratio,
-                slot_exclusive=slot_exclusive,
-                weight_scale=weight_scale,
-                provider_override=provider_override,
-            )
-        except Exception as e:
-            vlm_warning = _sanitize_error_msg(str(e))
-            return updated_local, {
-                "ok": False,
-                "triggered": True,
-                "results": [],
-                "report": f"【在线模式已平滑降级为纯本地结果】VLM 终审未执行：{vlm_warning}",
-            }
-
-        if not vlm_meta.get("need_civitai", False):
-            return updated_local, {
-                "ok": True,
-                "triggered": False,
-                "style_prompt": vlm_meta.get("style_prompt", ""),
-                "results": [],
-                "report": f"【VLM 视觉终审通过】本地覆盖度 {vlm_meta.get('local_coverage', 0)}/100，无需搜索 C 站外部 LoRA。"
-                          + (f"\n辅助画风词：{vlm_meta['style_prompt']}" if vlm_meta.get("style_prompt") else ""),
-            }
-
-    # 3) Fallback-Only Mode: skip online call completely if local fit >= threshold
-    elif not local_result.get("needs_fallback", False):
-        return updated_local, {
-            "ok": True,
-            "triggered": False,
-            "results": [],
-            "report": f"本地综合拟合度 {local_result.get('fit_score', 0):.3f} ≥ 阈值 {local_result.get('fallback_threshold', 0.55):.2f}，未触发在线兜底（0 费用）。",
-        }
-
-    # 4) Extract style keywords via VLM (if not already obtained in hybrid_rerank)
-    keywords = vlm_meta.get("keywords") or []
-    style_prompt = vlm_meta.get("style_prompt") or ""
-    if not keywords:
-        try:
-            ext = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
-            keywords = ext.get("keywords") or []
-            style_prompt = ext.get("style_prompt") or ""
-        except Exception as e:
-            vlm_warning = _sanitize_error_msg(str(e))
-            return updated_local, {
-                "ok": False,
-                "triggered": True,
-                "results": [],
-                "report": f"【在线兜底已平滑降级】VLM 抽词失败：{vlm_warning}\n提示：你仍可在侧边栏输入自定义英文画风词直接免 VLM 检索 C 站。",
-            }
-
-    if not keywords:
+    # 2) Always run our best online 6-dimension visual review against full local catalog
+    try:
+        updated_local, vlm_meta = hybrid_rerank_local_with_vlm(
+            reference_image,
+            local_result,
+            max_loras=max_loras,
+            max_single_weight=max_single_weight,
+            max_total_weight=max_total_weight,
+            min_weight=min_weight,
+            clip_weight_ratio=clip_weight_ratio,
+            slot_exclusive=slot_exclusive,
+            weight_scale=weight_scale,
+            provider_override=provider_override,
+        )
+    except Exception as e:
+        vlm_warning = _sanitize_error_msg(str(e))
+        updated_local = dict(updated_local)
+        updated_local["vlm_error"] = vlm_warning
+        updated_local["report"] = (
+            f"在线视觉审查未完成：{vlm_warning}\n"
+            f"请点右上角「⚙️ 设置」配置 DeepSeek / Gemini / Ollama 视觉模型 API（或使用下方免 VLM 关键词直搜 C 站）。"
+        )
         return updated_local, {
             "ok": False,
             "triggered": True,
             "results": [],
-            "report": "【在线兜底】VLM 未返回有效画风关键词。",
+            "report": f"在线视觉审查失败：{vlm_warning}",
         }
 
-    # 5) Civitai search + Local CSD Visual Rerank Top 5
+    if not vlm_meta.get("need_civitai", False):
+        return updated_local, {
+            "ok": True,
+            "triggered": False,
+            "style_prompt": vlm_meta.get("style_prompt", ""),
+            "results": [],
+            "report": f"【在线视觉审查通过】本地匹配覆盖度 {vlm_meta.get('local_coverage', 0)}%，无需额外去 C 站补货。"
+                      + (f"\n辅助画风词：{vlm_meta['style_prompt']}" if vlm_meta.get("style_prompt") else ""),
+        }
+
+    # 3) Local coverage low or empty -> search Civitai Top 5
+    keywords = vlm_meta.get("keywords") or []
+    style_prompt = vlm_meta.get("style_prompt") or ""
+    if not keywords:
+        return updated_local, {
+            "ok": True,
+            "triggered": False,
+            "results": [],
+            "report": "本地覆盖度偏低，且未提取到 C 站检索词。",
+        }
+
     try:
         civitai_res = search_and_rerank_civitai(
             reference_image,
             keywords=keywords,
             base_model=civitai_base_model,
             top_k=5,
-            ref_style_vec=updated_local.get("ref_style_vec"),
             style_prompt=style_prompt,
         )
         civitai_res["triggered"] = True

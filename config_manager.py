@@ -30,6 +30,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 PLUGIN_DIR = Path(__file__).resolve().parent
+PLUGIN_VERSION = "1.1.0"
+GITHUB_REPO_SLUG = "xih512750-cmd/ComfyUI-RefStyleLoRA"
 TEMPLATE_CONFIG_PATH = PLUGIN_DIR / "config.example.json"
 LEGACY_LOCAL_CONFIG_PATH = PLUGIN_DIR / "config.json"
 
@@ -285,7 +287,6 @@ def save_user_config_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
         "default_lora_subfolder",
         "default_exclude_subfolders",
         "default_character_subfolders",
-        "csd_weight_path",
     ):
         if scalar_key in patch:
             merged[scalar_key] = patch[scalar_key]

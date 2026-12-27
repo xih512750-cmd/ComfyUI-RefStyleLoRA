@@ -1,9 +1,11 @@
 """
-ComfyUI Native Workflow Nodes for ComfyUI-RefStyleLoRA.
+ComfyUI Native Workflow Nodes for ComfyUI-RefStyleLoRA (Online-First v2).
 
 Provides 2 optional automation nodes sharing the exact same engine as the Sidebar UI:
-  1. RefStyleLoRAIndexer  — Incremental style LoRA library indexing (by profile & subfolder)
-  2. RefStyleLoRAMatcher  — Reference-image style matching, LoRA mounting & visual comparison card
+  1. RefStyleLoRAIndexer  — Fast zero-VRAM incremental style LoRA catalog scan
+                            (with automatic Krea2 catalog cover/note linkage fallback)
+  2. RefStyleLoRAMatcher  — Reference-image online 6-dim visual style review, LoRA mounting,
+                            Civitai Top-5 fallback & watermarked comparison card
 
 Security:
   - ZERO API key input widgets anywhere on nodes -> generated PNG metadata & exported
@@ -34,7 +36,6 @@ def _resolve_lora_full_path(rel_path: str) -> Optional[str]:
         full = folder_paths.get_full_path("loras", rel_path)
         if full and os.path.isfile(full):
             return full
-        # Retry with normalized OS separator
         norm = rel_path.replace("/", os.sep).replace("\\", os.sep)
         full = folder_paths.get_full_path("loras", norm)
         if full and os.path.isfile(full):
@@ -49,7 +50,7 @@ def _resolve_lora_full_path(rel_path: str) -> Optional[str]:
 
 
 class RefStyleLoRAIndexer:
-    """Incrementally index local style LoRAs using CSD ViT-L/14 + fast file fingerprints."""
+    """Fast zero-VRAM incremental style LoRA scanner with auto catalog linkage."""
 
     CATEGORY = "RefStyleLoRA"
     FUNCTION = "run_index"
@@ -75,7 +76,6 @@ class RefStyleLoRAIndexer:
                     },
                 ),
                 "force_rebuild": ("BOOLEAN", {"default": False}),
-                "auto_download_csd": ("BOOLEAN", {"default": True}),
             }
         }
 
@@ -85,23 +85,21 @@ class RefStyleLoRAIndexer:
         lora_subfolder: str,
         exclude_subfolders: str,
         force_rebuild: bool,
-        auto_download_csd: bool,
     ) -> Tuple[str]:
         res = style_engine.build_or_update_index(
             profile_name=profile_name,
             lora_subfolder=lora_subfolder,
             exclude_subfolders=exclude_subfolders,
             force_rebuild=force_rebuild,
-            auto_download_csd=auto_download_csd,
         )
         return (res["report"],)
 
 
 class RefStyleLoRAMatcher:
     """
-    Match a reference image's rendering style against a local style LoRA profile,
-    mount the optimal complementary LoRA combination directly onto MODEL (and optional CLIP),
-    and optionally run online VLM visual rerank / Civitai Top-5 fallback.
+    Match a reference image's rendering style using Online 6-Dimension Visual Review
+    against your local style LoRA library (0 local vision weights / 0 VRAM), mount the
+    selected LoRAs onto MODEL (and optional CLIP), and auto-fallback to Civitai Top 5.
     """
 
     CATEGORY = "RefStyleLoRA"
@@ -114,7 +112,7 @@ class RefStyleLoRAMatcher:
         cfg = config_manager.get_sanitized_config()
         provider_choices = ["default"] + list((cfg.get("providers") or {}).keys())
         if len(provider_choices) == 1:
-            provider_choices += ["deepseek", "dsh", "ollama", "siliconflow", "zhipu", "custom"]
+            provider_choices += ["deepseek", "gemini", "dsh", "ollama", "siliconflow", "zhipu", "custom"]
         return {
             "required": {
                 "model": ("MODEL",),
@@ -127,9 +125,6 @@ class RefStyleLoRAMatcher:
                 "clip_weight_ratio": ("FLOAT", {"default": 0.60, "min": 0.0, "max": 1.0, "step": 0.05}),
                 "slot_exclusive": ("BOOLEAN", {"default": True}),
                 "weight_scale": ("FLOAT", {"default": 1.00, "min": 0.10, "max": 2.00, "step": 0.05}),
-                "enable_online_api": ("BOOLEAN", {"default": False}),
-                "online_mode": (["fallback_only", "hybrid_rerank"], {"default": "fallback_only"}),
-                "fallback_threshold": ("FLOAT", {"default": 0.55, "min": 0.20, "max": 0.95, "step": 0.01}),
                 "civitai_base_model": (civitai_fallback.CIVITAI_BASE_MODELS, {"default": "Krea 2"}),
             },
             "optional": {
@@ -152,9 +147,6 @@ class RefStyleLoRAMatcher:
         clip_weight_ratio: float,
         slot_exclusive: bool,
         weight_scale: float,
-        enable_online_api: bool,
-        online_mode: str,
-        fallback_threshold: float,
         civitai_base_model: str,
         clip: Any = None,
         base_prompt: str = "",
@@ -163,21 +155,27 @@ class RefStyleLoRAMatcher:
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)
 
-        # Auto-index on first run if profile cache does not exist yet
-        json_p, tensor_p = style_engine.get_profile_cache_paths(profile_name)
-        if not json_p.is_file() or not tensor_p.is_file():
+        json_p = style_engine.get_profile_cache_path(profile_name)
+        if not json_p.is_file():
             cfg = config_manager.load_raw_config()
             style_engine.build_or_update_index(
                 profile_name=profile_name,
                 lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
                 exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
                 force_rebuild=False,
-                auto_download_csd=True,
             )
 
-        local_res = style_engine.match_reference_image(
+        local_catalog = style_engine.prepare_local_catalog(
             ref_pil,
             profile_name=profile_name,
+            slot_exclusive=slot_exclusive,
+            exclude_loras=exclude_loras,
+        )
+
+        local_res, civ_res = civitai_fallback.run_online_pipeline(
+            ref_pil,
+            local_catalog,
+            civitai_base_model=civitai_base_model,
             max_loras=max_loras,
             max_single_weight=max_single_weight,
             max_total_weight=max_total_weight,
@@ -185,30 +183,10 @@ class RefStyleLoRAMatcher:
             clip_weight_ratio=clip_weight_ratio,
             slot_exclusive=slot_exclusive,
             weight_scale=weight_scale,
-            exclude_loras=exclude_loras,
-            fallback_threshold=fallback_threshold,
-            auto_download_csd=True,
+            provider_override=None if api_provider == "default" else api_provider,
         )
+        civitai_report = civ_res.get("report", "")
 
-        civitai_report = "未开启在线 API（当前为纯离线模式）"
-        if enable_online_api:
-            local_res, civ_res = civitai_fallback.run_online_pipeline(
-                ref_pil,
-                local_res,
-                online_mode=online_mode,
-                civitai_base_model=civitai_base_model,
-                max_loras=max_loras,
-                max_single_weight=max_single_weight,
-                max_total_weight=max_total_weight,
-                min_weight=min_weight,
-                clip_weight_ratio=clip_weight_ratio,
-                slot_exclusive=slot_exclusive,
-                weight_scale=weight_scale,
-                provider_override=None if api_provider == "default" else api_provider,
-            )
-            civitai_report = civ_res.get("report", "")
-
-        # Mount matched LoRAs onto MODEL (and optional CLIP)
         cur_model = model
         cur_clip = clip
         applied_notes = []
@@ -245,7 +223,7 @@ class RefStyleLoRAMatcher:
             final_prompt = trigger_prompt
 
         preview_pil = style_engine.render_match_preview_card(
-            ref_pil, local_res.get("matches") or [], float(local_res.get("fit_score", 0.0))
+            ref_pil, local_res.get("matches") or [], float(local_res.get("local_coverage", 0))
         )
         preview_tensor = style_engine.pil_to_comfy_tensor(preview_pil)
 
@@ -265,6 +243,6 @@ NODE_CLASS_MAPPINGS = {
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "RefStyleLoRAIndexer": "RefStyle LoRA 增量建库",
-    "RefStyleLoRAMatcher": "RefStyle 参考图 LoRA 识别与挂载",
+    "RefStyleLoRAIndexer": "RefStyle LoRA 扫描建库",
+    "RefStyleLoRAMatcher": "RefStyle 在线画风 LoRA 识别与挂载",
 }

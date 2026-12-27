@@ -9,38 +9,41 @@
   "default_lora_subfolder": "",
   "default_exclude_subfolders": "01_角色, 08_功能与工具, _preview_images, character, characters, 角色, pose, slider, tool, tools, 鸣潮, 绝区零, 原神, 星铁, 崩铁, 碧蓝档案, 明日方舟, fgo, nikke",
   "default_character_subfolders": "01_角色, 角色, character, characters, char, 鸣潮, 绝区零, 原神, 星铁, 崩铁, 碧蓝档案, 明日方舟, 碧蓝航线, 妮姬, fgo, 赛马娘, 东方, 宝可梦, 动漫角色, 国漫",
-  "csd_weight_path": "",
   "slot_rules": {
     "base_medium": [
-      "03_", "04_", "二次元", "平涂", "线稿", "2.5d", "半写实", "anime", "flat", "lineart", "semi-real", "medium"
+      "03_", "04_", "二次元", "平涂", "线稿", "2.5d", "半写实",
+      "anime", "flat", "lineart", "semi-real", "medium"
     ],
     "artist_style": [
-      "02_", "05_", "画师", "艺术", "特色", "artist", "style", "painter", "watercolor", "impasto", "gothic", "chibi"
+      "02_", "05_", "画师", "艺术", "特色", "artist", "style",
+      "painter", "watercolor", "impasto", "gothic", "chibi"
     ],
     "lighting_film": [
-      "06_", "光影", "氛围", "胶片", "light", "film", "noir", "chiaroscuro", "atmosphere", "color"
+      "06_", "光影", "氛围", "胶片", "light", "film", "noir",
+      "chiaroscuro", "atmosphere", "color"
     ],
     "enhancer_fx": [
-      "07_", "增强", "材质", "特效", "enhance", "detail", "masterpiece", "texture", "fx"
+      "07_", "增强", "材质", "特效", "enhance", "detail",
+      "masterpiece", "texture", "fx"
     ]
   },
   "providers": {
     "deepseek": {
-      "label": "DeepSeek 官方 (deepseek-flash 视觉·支持高度思考)",
+      "label": "DeepSeek 官方 (deepseek-flash · 高度思考推荐)",
       "protocol": "openai",
       "api_base": "https://api.deepseek.com/v1",
       "model": "deepseek-flash",
       "api_key": ""
     },
     "gemini": {
-      "label": "Google Gemini 官方 (OpenAI 兼容·视觉)",
+      "label": "Google Gemini 官方 (OpenAI 兼容 · 视觉)",
       "protocol": "openai",
       "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
       "model": "gemini-2.5-flash",
       "api_key": ""
     },
     "dsh": {
-      "label": "DSH / 自定义视觉中转 (OpenAI 兼容)",
+      "label": "DSH / 第三方视觉中转 (OpenAI 兼容)",
       "protocol": "openai",
       "api_base": "http://127.0.0.1:8000/v1",
       "model": "deepseek-flash",

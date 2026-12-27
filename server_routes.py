@@ -1,12 +1,14 @@
 """
-ComfyUI PromptServer HTTP API routes for ComfyUI-RefStyleLoRA sidebar panel.
+ComfyUI PromptServer HTTP API routes for ComfyUI-RefStyleLoRA sidebar panel (Online-First v2).
 
 Security Enforcements:
 1. All config read/write/test endpoints check `config_manager.is_loopback_remote(request.remote)`
    and return HTTP 403 for non-localhost requests unless REFSTYLE_ALLOW_REMOTE_CONFIG=1.
 2. GET /refstyle/config NEVER returns plaintext API keys — only `has_key` & `key_masked`.
-3. GET /refstyle/preview strictly confines file serving inside ComfyUI's `models/loras/` roots.
-4. Heavy GPU/network jobs run via `asyncio.to_thread` so the ComfyUI UI stays non-blocking.
+3. GET /refstyle/preview strictly confines file serving inside whitelisted directories
+   (`models/loras/`, optional sibling `ComfyUI-Krea2-LoRA-Catalog/assets/preview_images/`,
+   and `index_cache/thumbs/`).
+4. Network jobs run via `asyncio.to_thread` so the ComfyUI UI stays non-blocking.
 """
 
 from __future__ import annotations
@@ -16,9 +18,12 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import contextvars
 import io
+import re
+import time
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
+import requests
 from aiohttp import web
 from PIL import Image
 
@@ -34,6 +39,145 @@ except ImportError:
 _ROUTES_REGISTERED = False
 _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
 _BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
+_UPDATE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_UPDATE_CACHE_TTL_OK_SEC = 3600.0
+_UPDATE_CACHE_TTL_FAIL_SEC = 120.0
+
+
+def _parse_semver(ver: str) -> Tuple[int, int, int]:
+    nums = [int(x) for x in re.findall(r"\d+", str(ver or ""))[:3]]
+    while len(nums) < 3:
+        nums.append(0)
+    return (nums[0], nums[1], nums[2])
+
+
+def _extract_release_tag_from_redirect(repo: str, headers: Dict[str, str], proxy_candidates: list) -> Optional[Tuple[str, str]]:
+    """
+    Zero-rate-limit check via github.com/<repo>/releases/latest 302 Location header.
+    Avoids GitHub's 60 req/hr unauthenticated REST API quota on shared proxy IPs.
+    """
+    web_latest = f"https://github.com/{repo}/releases/latest"
+    for prx in proxy_candidates:
+        try:
+            r = requests.get(
+                web_latest,
+                headers=headers,
+                proxies=prx,
+                timeout=6,
+                allow_redirects=False,
+            )
+            if r.status_code in (301, 302, 303, 307, 308):
+                loc = str(r.headers.get("Location") or "").strip()
+                m = re.search(r"/releases/tag/([^/?#]+)", loc)
+                if m:
+                    tag = m.group(1).strip()
+                    full_url = loc if loc.startswith("http") else f"https://github.com/{repo}/releases/tag/{tag}"
+                    return tag, full_url
+        except Exception:
+            continue
+    return None
+
+
+def _fetch_release_api_meta(repo: str, headers: Dict[str, str], proxy_candidates: list, timeout: int = 5) -> Optional[Dict[str, Any]]:
+    api_url = f"https://api.github.com/repos/{repo}/releases/latest"
+    api_headers = dict(headers)
+    api_headers["Accept"] = "application/vnd.github+json"
+    for prx in proxy_candidates:
+        try:
+            r = requests.get(api_url, headers=api_headers, proxies=prx, timeout=timeout)
+            if r.status_code == 200:
+                data = r.json() or {}
+                if isinstance(data, dict) and data.get("tag_name"):
+                    return data
+        except Exception:
+            continue
+    return None
+
+
+def _check_github_update_sync(force: bool = False) -> Dict[str, Any]:
+    """
+    Lightweight, rate-limit-proof GitHub latest release check (1h cache on success, 2m on failure).
+    1) Primary: github.com/.../releases/latest 302 redirect (0 API quota, works on shared VPN IPs).
+    2) Optional enrichment / fallback: api.github.com REST API (proxy + direct fallback).
+    Gracefully returns checked=False on total offline so restricted users see zero errors.
+    """
+    cur_ver = config_manager.PLUGIN_VERSION
+    now = time.monotonic()
+    cached = _UPDATE_CACHE["data"]
+    if not force and cached is not None:
+        ttl = _UPDATE_CACHE_TTL_OK_SEC if cached.get("checked") else _UPDATE_CACHE_TTL_FAIL_SEC
+        if (now - float(_UPDATE_CACHE["ts"])) < ttl:
+            return dict(cached)
+
+    repo = config_manager.GITHUB_REPO_SLUG
+    fallback_url = f"https://github.com/{repo}/releases"
+    cfg = config_manager.load_raw_config()
+    proxies = config_manager.get_requests_proxies(cfg)
+    proxy_candidates = [proxies, {"http": "", "https": ""}]
+    headers = {"User-Agent": f"ComfyUI-RefStyleLoRA/{cur_ver}"}
+
+    base_res: Dict[str, Any] = {
+        "ok": True,
+        "checked": False,
+        "current_version": cur_ver,
+        "latest_version": cur_ver,
+        "has_update": False,
+        "release_name": "",
+        "release_url": fallback_url,
+        "release_summary": "",
+    }
+
+    tag = ""
+    release_url = fallback_url
+    release_name = ""
+    summary = ""
+
+    # Primary: zero-rate-limit redirect probe
+    redir = _extract_release_tag_from_redirect(repo, headers, proxy_candidates)
+    if redir:
+        tag, release_url = redir
+        release_name = tag
+
+    # Fallback (or optional title/summary enrichment when an update exists)
+    api_data = None
+    if not tag:
+        api_data = _fetch_release_api_meta(repo, headers, proxy_candidates, timeout=6)
+    elif _parse_semver(tag.lstrip("vV").strip()) > _parse_semver(cur_ver):
+        api_data = _fetch_release_api_meta(repo, headers, proxy_candidates, timeout=4)
+
+    if api_data:
+        api_tag = str(api_data.get("tag_name") or "").strip()
+        if api_tag:
+            tag = api_tag
+        if api_data.get("html_url"):
+            release_url = str(api_data["html_url"]).strip()
+        if api_data.get("name"):
+            release_name = str(api_data["name"]).strip()
+        body_raw = str(api_data.get("body") or "").strip()
+        if body_raw:
+            summary = re.sub(r"[#*`>]+", "", body_raw)
+            summary = re.sub(r"\s+", " ", summary).strip()[:160]
+
+    if not tag:
+        _UPDATE_CACHE["ts"] = now
+        _UPDATE_CACHE["data"] = base_res
+        return dict(base_res)
+
+    latest_clean = tag.lstrip("vV").strip() or cur_ver
+    has_update = _parse_semver(latest_clean) > _parse_semver(cur_ver)
+    res = {
+        "ok": True,
+        "checked": True,
+        "current_version": cur_ver,
+        "latest_version": latest_clean,
+        "has_update": has_update,
+        "release_name": release_name or tag or f"v{latest_clean}",
+        "release_url": release_url or fallback_url,
+        "release_summary": summary,
+    }
+    _UPDATE_CACHE["ts"] = now
+    _UPDATE_CACHE["data"] = res
+    return dict(res)
 
 
 def _json_err(message: str, status: int = 400) -> web.Response:
@@ -57,7 +201,7 @@ def _is_safe_lora_preview_path(target: Path) -> bool:
         return False
     if resolved.suffix.lower() not in style_engine.IMAGE_EXTS:
         return False
-    for root in style_engine.get_loras_root_dirs():
+    for root in style_engine.get_allowed_preview_roots():
         try:
             resolved.relative_to(root.resolve())
             return True
@@ -67,17 +211,16 @@ def _is_safe_lora_preview_path(target: Path) -> bool:
 
 
 def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
-    """Drop numpy arrays and add safe preview URLs for sidebar rendering."""
+    """Serialize match result with safe preview URLs for sidebar rendering."""
     out: Dict[str, Any] = {
         "ok": True,
         "profile_name": res.get("profile_name", ""),
         "slot_exclusive": bool(res.get("slot_exclusive", True)),
         "metadata_hit": bool(res.get("metadata_hit", False)),
+        "local_coverage": int(res.get("local_coverage", 0)),
         "fit_score": float(res.get("fit_score", 0.0)),
-        "best_single_similarity": float(res.get("best_single_similarity", 0.0)),
-        "blended_similarity": float(res.get("blended_similarity", 0.0)),
-        "fallback_threshold": float(res.get("fallback_threshold", 0.55)),
         "needs_fallback": bool(res.get("needs_fallback", False)),
+        "vlm_error": str(res.get("vlm_error") or ""),
         "trigger_prompt": res.get("trigger_prompt", ""),
         "style_analysis": res.get("style_analysis") or {},
         "report": res.get("report", ""),
@@ -99,27 +242,34 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
 async def handle_status(request: web.Request) -> web.Response:
     try:
         cfg_safe = config_manager.get_sanitized_config()
+        active_pid = cfg_safe.get("active_provider", "deepseek")
+        providers = cfg_safe.get("providers") or {}
+        active_p = providers.get(active_pid) or {}
+        is_ollama = str(active_p.get("protocol") or "openai").lower() == "ollama"
+        provider_ready = bool(active_p.get("has_key", False)) or is_ollama
         return web.json_response(
             {
                 "ok": True,
-                "csd": style_engine.get_csd_download_state(),
+                "version": config_manager.PLUGIN_VERSION,
+                "online_only": True,
+                "provider_status": {
+                    "active_provider": active_pid,
+                    "label": active_p.get("label", active_pid),
+                    "model": active_p.get("model", ""),
+                    "protocol": active_p.get("protocol", "openai"),
+                    "has_key": bool(active_p.get("has_key", False)),
+                    "ready": provider_ready,
+                    "thinking_mode": cfg_safe.get("thinking_mode", "high"),
+                },
+                "catalog_linkage": style_engine.get_catalog_linkage_status(),
                 "profiles": style_engine.list_profiles(),
                 "base_models": civitai_fallback.CIVITAI_BASE_MODELS,
                 "defaults": {
                     "profile_name": cfg_safe.get("default_profile", "default_style"),
                     "lora_subfolder": cfg_safe.get("default_lora_subfolder", ""),
                     "exclude_subfolders": cfg_safe.get("default_exclude_subfolders", ""),
-                    "active_provider": cfg_safe.get("active_provider", "deepseek"),
+                    "active_provider": active_pid,
                     "thinking_mode": cfg_safe.get("thinking_mode", "high"),
-                },
-                "providers_summary": {
-                    pid: {
-                        "label": p.get("label", pid),
-                        "model": p.get("model", ""),
-                        "has_key": bool(p.get("has_key", False)),
-                        "protocol": p.get("protocol", "openai"),
-                    }
-                    for pid, p in (cfg_safe.get("providers") or {}).items()
                 },
                 "is_loopback": config_manager.is_loopback_remote(request.remote),
             },
@@ -186,7 +336,7 @@ async def handle_index(request: web.Request) -> web.Response:
     lora_subfolder = str(body.get("lora_subfolder") if "lora_subfolder" in body else cfg.get("default_lora_subfolder") or "").strip()
     exclude_subfolders = str(body.get("exclude_subfolders") if "exclude_subfolders" in body else cfg.get("default_exclude_subfolders") or "").strip()
     force_rebuild = bool(body.get("force_rebuild", False))
-    auto_download_csd = bool(body.get("auto_download_csd", True))
+    fetch_remote_thumbs = bool(body.get("fetch_remote_thumbs", False))
 
     try:
         res = await asyncio.to_thread(
@@ -195,7 +345,7 @@ async def handle_index(request: web.Request) -> web.Response:
             lora_subfolder=lora_subfolder,
             exclude_subfolders=exclude_subfolders,
             force_rebuild=force_rebuild,
-            auto_download_csd=auto_download_csd,
+            fetch_remote_thumbs=fetch_remote_thumbs,
         )
         res["ok"] = True
         res["profiles"] = style_engine.list_profiles()
@@ -233,29 +383,25 @@ async def handle_match(request: web.Request) -> web.Response:
     slot_exclusive = bool(body.get("slot_exclusive", True))
     weight_scale = float(body.get("weight_scale", 1.0))
     exclude_loras = str(body.get("exclude_loras") or "")
-    enable_online_api = bool(body.get("enable_online_api", False))
-    online_mode = str(body.get("online_mode") or "fallback_only").strip()
-    fallback_threshold = float(body.get("fallback_threshold", 0.55))
     civitai_base_model = str(body.get("civitai_base_model") or "Krea 2").strip()
     provider_override = str(body.get("provider_override") or "").strip() or None
     manual_query = str(body.get("manual_query") or "").strip()
     read_png_metadata = bool(body.get("read_png_metadata", False))
-    enable_character_match = bool(body.get("enable_character_match", False))
+    enable_character_match = bool(body.get("enable_character_match", True))
 
     def _run_sync() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
         tok = civitai_fallback.set_current_token_tracker(tracker)
         try:
-            # Auto-build index on first use if profile doesn't exist yet
-            json_p, tensor_p = style_engine.get_profile_cache_paths(profile_name)
-            if not json_p.is_file() or not tensor_p.is_file():
+            # Fast incremental auto-scan on first use (pure JSON, <0.1s, 0 VRAM)
+            json_p = style_engine.get_profile_cache_path(profile_name)
+            if not json_p.is_file():
                 cfg = config_manager.load_raw_config()
                 style_engine.build_or_update_index(
                     profile_name=profile_name,
                     lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
                     exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
                     force_rebuild=False,
-                    auto_download_csd=True,
                 )
 
             # Optional exact ComfyUI PNG metadata fast-path
@@ -267,7 +413,7 @@ async def handle_match(request: web.Request) -> web.Response:
                         "ok": True,
                         "triggered": False,
                         "results": [],
-                        "report": "⚡ 已从原图 ComfyUI PNG 元数据 100% 精准还原风格 LoRA 配方（跳过视觉猜测）。",
+                        "report": "⚡ 已从原图 ComfyUI PNG 元数据 100% 精准还原风格 LoRA 配方。",
                     }
                     if enable_character_match:
                         payload["character_match"] = character_engine.identify_and_match_characters(
@@ -278,27 +424,16 @@ async def handle_match(request: web.Request) -> web.Response:
                     payload["token_usage"] = tracker.snapshot()
                     return payload
 
-            local_res = style_engine.match_reference_image(
+            local_catalog = style_engine.prepare_local_catalog(
                 ref_im,
                 profile_name=profile_name,
-                max_loras=max_loras,
-                max_single_weight=max_single_weight,
-                max_total_weight=max_total_weight,
-                min_weight=min_weight,
-                clip_weight_ratio=clip_weight_ratio,
                 slot_exclusive=slot_exclusive,
-                weight_scale=weight_scale,
                 exclude_loras=exclude_loras,
-                fallback_threshold=fallback_threshold,
-                auto_download_csd=True,
             )
 
-            civitai_res: Dict[str, Any] = {"ok": True, "triggered": False, "results": [], "report": ""}
             char_res: Optional[Dict[str, Any]] = None
-
-            run_online = bool(enable_online_api or manual_query)
-            if run_online and enable_character_match:
-                # Run style VLM + character VLM concurrently while sharing the exact same TokenUsageTracker
+            if enable_character_match and not manual_query:
+                # Run online 6-dim style review + character ID concurrently sharing one TokenUsageTracker
                 ctx_style = contextvars.copy_context()
                 ctx_char = contextvars.copy_context()
                 with ThreadPoolExecutor(max_workers=2) as pool:
@@ -306,8 +441,7 @@ async def handle_match(request: web.Request) -> web.Response:
                         ctx_style.run,
                         civitai_fallback.run_online_pipeline,
                         ref_im,
-                        local_res,
-                        online_mode=online_mode,
+                        local_catalog,
                         civitai_base_model=civitai_base_model,
                         max_loras=max_loras,
                         max_single_weight=max_single_weight,
@@ -329,28 +463,20 @@ async def handle_match(request: web.Request) -> web.Response:
                     local_res, civitai_res = f_style.result()
                     char_res = f_char.result()
             else:
-                if run_online:
-                    local_res, civitai_res = civitai_fallback.run_online_pipeline(
-                        ref_im,
-                        local_res,
-                        online_mode=online_mode,
-                        civitai_base_model=civitai_base_model,
-                        max_loras=max_loras,
-                        max_single_weight=max_single_weight,
-                        max_total_weight=max_total_weight,
-                        min_weight=min_weight,
-                        clip_weight_ratio=clip_weight_ratio,
-                        slot_exclusive=slot_exclusive,
-                        weight_scale=weight_scale,
-                        provider_override=provider_override,
-                        manual_query=manual_query,
-                    )
-                if enable_character_match:
-                    char_res = character_engine.identify_and_match_characters(
-                        ref_im,
-                        civitai_base_model=civitai_base_model,
-                        provider_override=provider_override,
-                    )
+                local_res, civitai_res = civitai_fallback.run_online_pipeline(
+                    ref_im,
+                    local_catalog,
+                    civitai_base_model=civitai_base_model,
+                    max_loras=max_loras,
+                    max_single_weight=max_single_weight,
+                    max_total_weight=max_total_weight,
+                    min_weight=min_weight,
+                    clip_weight_ratio=clip_weight_ratio,
+                    slot_exclusive=slot_exclusive,
+                    weight_scale=weight_scale,
+                    provider_override=provider_override,
+                    manual_query=manual_query,
+                )
 
             payload = _serialize_match_for_ui(local_res)
             payload["civitai"] = civitai_res
@@ -470,7 +596,7 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
 
     query = str(body.get("query") or "").strip()
     if not query:
-        return _json_err("请输入角色名（如：知更鸟、守岸人、今汐）。")
+        return _json_err("请输入角色名（如：妄想天使、知更鸟、守岸人）。")
     civitai_base_model = str(body.get("civitai_base_model") or "Krea 2").strip()
     provider_override = str(body.get("provider_override") or "").strip() or None
 
@@ -489,6 +615,12 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
             civitai_fallback.reset_current_token_tracker(tok)
 
     res = await asyncio.to_thread(_run_char)
+    return web.json_response(res)
+
+
+async def handle_check_update(request: web.Request) -> web.Response:
+    force = str(request.query.get("force", "")).strip().lower() in ("1", "true", "yes")
+    res = await asyncio.to_thread(_check_github_update_sync, force)
     return web.json_response(res)
 
 
@@ -523,6 +655,7 @@ def register_routes() -> bool:
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)
         routes.post("/refstyle/character_lookup")(handle_character_lookup)
+        routes.get("/refstyle/check_update")(handle_check_update)
         routes.get("/refstyle/preview")(handle_preview)
         _ROUTES_REGISTERED = True
         return True

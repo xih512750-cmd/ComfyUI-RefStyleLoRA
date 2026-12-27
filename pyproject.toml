@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-refstyle-lora"
-description = "All-in-one ComfyUI sidebar & node plugin: offline CSD ViT-L/14 style LoRA matching, DeepSeek/Gemini 6-dim visual breakdown, character LoRA matching & download links, and unified prompt workbench."
-version = "1.0.0"
+description = "Lightweight online-first ComfyUI sidebar & node plugin (0 MB vision model download, 0 VRAM): DeepSeek/Gemini 6-dim visual style LoRA review, automatic catalog cover linkage fallback, character LoRA matching & download links, and unified prompt workbench."
+version = "1.1.0"
 license = { text = "MIT" }
 authors = [{ name = "抖音 · 歳歳念知音" }]
 dependencies = ["requests>=2.31.0"]

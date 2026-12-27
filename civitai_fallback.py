@@ -29,6 +29,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Sequence, Tuple
+import urllib.parse
 
 import numpy as np
 import requests
@@ -43,28 +44,59 @@ except ImportError:
 CIVITAI_MODELS_API = "https://civitai.com/api/v1/models"
 _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
 _BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
-CIVITAI_BASE_MODELS = [
-    "Krea 2",
-    "Flux.1 D",
-    "SDXL 1.0",
-    "Illustrious",
-    "NoobAI",
-    "Pony",
-    "SD 1.5",
-    "All",
-]
+CIVITAI_BASE_MODELS = list(config_manager.BASE_MODEL_NODE_CHOICES)
 
-_HTTP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ComfyUI-RefStyleLoRA/0.1"
+_HTTP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ComfyUI-RefStyleLoRA/1.2"
 
-_EXTRACT_STYLE_PROMPT = """You are an expert illustration and photography style analyst for AI LoRA retrieval.
-Analyze ONLY the visual style of this image: lineart weight/crispness, brush texture, coloring/shading technique (cel-shaded flat, impasto, watercolor, ink hatching, 2.5D semi-realistic), lighting/atmosphere (chiaroscuro, rim light, film bloom, noir, pastel), and artistic medium.
-STRICTLY IGNORE character identity, gender, hair/eye color, clothing, pose, objects, and background subjects.
+_EXTRACT_STYLE_PROMPT = """你是顶级 AI 绘画美术总监与风格检索专家。
+请深度分析这张参考图的画面渲染风格（严格忽略人物身份、性别、发色、服装、道具和具体内容，只看画风、光影、色彩、笔触、阴影与材质），输出六维中文拆解以及用于 Civitai / HuggingFace / LiblibAI 检索该画风 LoRA 的精准英文关键词。
 
-Return ONLY valid JSON (no markdown commentary) with this exact schema:
+请只返回合法 JSON（不要输出多余解释）：
 {
-  "broad_tags": ["short 1-2 word style term", "short 1-2 word style term"],
-  "specific_terms": ["specific art movement or style keyword", "specific lighting/texture keyword"],
-  "style_prompt": "concise comma-separated English style tags describing ONLY rendering style, brushwork, and lighting (max 25 words)"
+  "analysis": {
+    "lighting": "一句话精准总结光影特征",
+    "color": "一句话精准总结色彩与饱和度特征",
+    "brushwork": "一句话精准总结线稿与笔触技法",
+    "style": "一句话精准总结核心画风与画师气质",
+    "shadows": "一句话精准总结阴影软硬与明暗对比",
+    "texture": "一句话精准总结材质反光与画质质感"
+  },
+  "broad_tags": ["short 1-2 word English style term", "short 1-2 word English style term"],
+  "specific_terms": ["specific English art movement or style keyword", "specific English lighting/texture keyword"],
+  "style_prompt": "concise comma-separated English style tags describing ONLY rendering style, brushwork, and lighting (max 28 words)"
+}"""
+
+_NAI_STYLE_RECIPE_PROMPT = """你是顶级 NovelAI V4 / V4.5（NAI）画师串调教大师与 Danbooru 视觉风格分析师。
+用户选择了「NAI (NovelAI V4/V4.5) 专属模式」（无需本地 LoRA，直接通过 NAI 画师串与 Danbooru 标签还原画风）。
+
+请深度观察这张参考图的渲染画风（严格忽略角色身份、发色、服装与具体剧情，只看线稿、笔触、上色、光影、阴影、色彩与材质），完成以下两步：
+第一步：输出 **六维中文画风拆解**（`lighting` / `color` / `brushwork` / `style` / `shadows` / `texture`）。
+第二步：给出可直接粘贴进 NovelAI V4 / V4.5 的 **专属画师串与标签配方**：
+  - `artist_string`：挑选 2～5 位在 Danbooru / NovelAI V4/V4.5 中真正知名且画风最贴近的画师，使用标准 NAI V4/V4.5 语法混合配比：
+    - 标准格式：`artist:<danbooru画师名>`，可配合权重语法如 `1.2::artist:rella::`、`0.8::artist:ask (askzy)::`、`{artist:loundraw}`、`[artist:xxx]`；
+    - 切勿瞎编不存在的画师名，也不要堆超过 5 位画师导致画面冲突。
+  - `artist_breakdown`：列出每位入选画师的 `artist`、`syntax`（含权重）、`role`（简短中文说明负责哪个维度，如“主画风·通透光影”）。
+  - `style_tags`：逗号分隔的 NAI V4/V4.5 画风/画质/光影/色调/阴影 Danbooru 英文标签（如 `very aesthetic, masterpiece, no text, anime coloring, backlighting, soft lighting, chromatic aberration, ...`，严禁包含具体人物发色、性别或服装）。
+  - `negative_tags`：适配该图的 NAI V4/V4.5 负面词（Undesired Content，默认含 `nsfw, lowres, artistic error, worst quality, bad quality, jpeg artifacts, very displeasing, scan artifacts`，若参考图本身需要胶片颗粒或色散则不要把 `film grain` / `chromatic aberration` 放进负面词）。
+  - `full_positive_recipe`：合并后的「画师串 + 画风标签」完整可直接粘贴正面风格串。
+
+请只返回合法 JSON（不要输出其他解释文字）：
+{
+  "analysis": {
+    "lighting": "一句话精准总结光影特征",
+    "color": "一句话精准总结色彩与饱和度特征",
+    "brushwork": "一句话精准总结线稿与笔触技法",
+    "style": "一句话精准总结核心画风与画师气质",
+    "shadows": "一句话精准总结阴影软硬与明暗对比",
+    "texture": "一句话精准总结材质反光与画质质感"
+  },
+  "artist_string": "1.15::artist:rella::, 0.85::artist:ask (askzy)::, {artist:loundraw}",
+  "artist_breakdown": [
+    {"artist": "rella", "syntax": "1.15::artist:rella::", "role": "主画风·神圣星光与宝石琉璃质感"}
+  ],
+  "style_tags": "very aesthetic, masterpiece, no text, backlighting, soft lighting, luminous, delicate lineart",
+  "negative_tags": "nsfw, lowres, artistic error, worst quality, bad quality, jpeg artifacts, very displeasing, scan artifacts",
+  "full_positive_recipe": "1.15::artist:rella::, 0.85::artist:ask (askzy)::, {artist:loundraw}, very aesthetic, masterpiece, no text, backlighting, soft lighting, luminous, delicate lineart"
 }"""
 
 _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 配方专家。
@@ -490,22 +522,134 @@ def extract_style_keywords_vlm(
         _EXTRACT_STYLE_PROMPT,
         [reference_image],
         provider_override=provider_override,
-        max_tokens=1024,
+        max_tokens=4096,
+        timeout=90,
     )
     parsed = _extract_json_from_text(raw)
     broad = [str(x).strip() for x in (parsed.get("broad_tags") or []) if str(x).strip()][:3]
     specific = [str(x).strip() for x in (parsed.get("specific_terms") or []) if str(x).strip()][:3]
     style_prompt = str(parsed.get("style_prompt") or "").strip()
+    raw_analysis = parsed.get("analysis") if isinstance(parsed.get("analysis"), dict) else {}
+    style_analysis = {
+        k: str(raw_analysis.get(k) or "").strip()
+        for k in ("lighting", "color", "brushwork", "style", "shadows", "texture")
+        if str(raw_analysis.get(k) or "").strip()
+    }
     keywords: List[str] = []
     for kw in broad + specific:
         if kw and kw.lower() not in [k.lower() for k in keywords]:
             keywords.append(kw)
     return {
+        "style_analysis": style_analysis,
         "broad_tags": broad,
         "specific_terms": specific,
         "keywords": keywords[:4],
         "style_prompt": style_prompt,
     }
+
+
+def analyze_style_for_nai_vlm(
+    reference_image: Image.Image,
+    local_result: Dict[str, Any],
+    provider_override: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Direct NovelAI V4 / V4.5 style mode:
+    Produces 6-dimension visual breakdown + NAI artist string (`artist:` / `num::...::` / `{}`)
+    + Danbooru style tags + tailored Undesired Content without needing any local LoRA.
+    """
+    raw = call_vlm_with_images(
+        _NAI_STYLE_RECIPE_PROMPT,
+        [reference_image],
+        provider_override=provider_override,
+        max_tokens=6144,
+        timeout=120,
+    )
+    parsed = _extract_json_from_text(raw)
+    raw_analysis = parsed.get("analysis") if isinstance(parsed.get("analysis"), dict) else {}
+    style_analysis = {
+        k: str(raw_analysis.get(k) or "").strip()
+        for k in ("lighting", "color", "brushwork", "style", "shadows", "texture")
+        if str(raw_analysis.get(k) or "").strip()
+    }
+
+    artist_string = str(parsed.get("artist_string") or "").strip()
+    style_tags = str(parsed.get("style_tags") or "").strip()
+    negative_tags = str(parsed.get("negative_tags") or "").strip() or (
+        "nsfw, lowres, artistic error, worst quality, bad quality, jpeg artifacts, very displeasing, scan artifacts"
+    )
+    full_pos = str(parsed.get("full_positive_recipe") or "").strip()
+    if not full_pos:
+        full_pos = ", ".join(x for x in (artist_string, style_tags) if x)
+
+    raw_bd = parsed.get("artist_breakdown") or []
+    breakdown: List[Dict[str, str]] = []
+    if isinstance(raw_bd, list):
+        for b in raw_bd[:6]:
+            if not isinstance(b, dict):
+                continue
+            art = str(b.get("artist") or "").strip()
+            syn = str(b.get("syntax") or "").strip() or (f"artist:{art}" if art else "")
+            role = str(b.get("role") or "").strip()
+            if syn:
+                breakdown.append({"artist": art or syn, "syntax": syn, "role": role})
+
+    nai_recipe = {
+        "artist_string": artist_string,
+        "artist_breakdown": breakdown,
+        "style_tags": style_tags,
+        "negative_tags": negative_tags,
+        "full_positive_recipe": full_pos,
+    }
+
+    updated = dict(local_result)
+    updated["base_model"] = "nai"
+    updated["base_model_label"] = "NAI (NovelAI V4/V4.5)"
+    updated["base_model_mode"] = "nai_prompt"
+    updated["local_coverage"] = 100
+    updated["fit_score"] = 1.0
+    updated["needs_fallback"] = False
+    updated["matches"] = []
+    updated["style_analysis"] = style_analysis
+    updated["nai_recipe"] = nai_recipe
+    updated["trigger_prompt"] = full_pos
+
+    lines = [
+        "【RefStyle · NAI (NovelAI V4/V4.5) 专属画师串配方】免本地 LoRA · 一键复制即用",
+        "-" * 42,
+        f"画师串：{artist_string}",
+        f"风格标签：{style_tags}",
+        f"负面词建议：{negative_tags}",
+    ]
+    if breakdown:
+        lines.append("-" * 42)
+        for b in breakdown:
+            lines.append(f"• {b['syntax']}  —  {b['role']}")
+    updated["report"] = "\n".join(lines)
+    return updated
+
+
+def build_platform_search_links(
+    keywords: Sequence[str],
+    base_spec: Dict[str, Any],
+) -> Dict[str, str]:
+    """Build multi-platform style LoRA search URLs (Civitai + HuggingFace + LiblibAI)."""
+    kw_list = [str(k).strip() for k in keywords if str(k).strip()]
+    base_disp = str(base_spec.get("display_name") or "").strip()
+    bid = str(base_spec.get("id") or "all").lower()
+    core_q = " ".join(kw_list[:2]) if kw_list else "anime style"
+
+    civ_q = core_q
+    hf_q = f"{base_disp} lora {kw_list[0] if kw_list else ''}".strip() if bid not in ("all", "nai") else f"lora {core_q}"
+    lib_q = f"{base_disp} {kw_list[0] if kw_list else '画风'}".strip() if bid not in ("all", "nai") else core_q
+
+    links = {
+        "civitai_search": f"https://civitai.com/search/models?query={urllib.parse.quote(civ_q)}",
+        "liblib_search": f"https://www.liblib.art/search?keyword={urllib.parse.quote(lib_q)}",
+    }
+    if base_spec.get("extra_search_platforms") or bid in ("moss", "zimage", "custom"):
+        links["huggingface_search"] = f"https://huggingface.co/models?search={urllib.parse.quote(hf_q)}"
+    return links
 
 
 def hybrid_rerank_local_with_vlm(
@@ -531,7 +675,12 @@ def hybrid_rerank_local_with_vlm(
         kw_info = extract_style_keywords_vlm(reference_image, provider_override=provider_override)
         kw_info["local_coverage"] = 0
         kw_info["need_civitai"] = True
-        return local_result, kw_info
+        updated_empty = dict(local_result)
+        if kw_info.get("style_analysis"):
+            updated_empty["style_analysis"] = kw_info["style_analysis"]
+        if kw_info.get("style_prompt"):
+            updated_empty["trigger_prompt"] = kw_info["style_prompt"]
+        return updated_empty, kw_info
 
     images_to_send: List[Image.Image] = [reference_image]
     tile_by_idx: Dict[int, int] = {}
@@ -987,15 +1136,23 @@ def run_online_pipeline(
     weight_scale: float = 1.0,
     provider_override: Optional[str] = None,
     manual_query: str = "",
+    base_model: str = "",
+    custom_base_model: str = "",
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
-    Primary Online-First Visual Review + Civitai Fallback Pipeline:
+    Primary Online-First Visual Review + Multi-Base-Model Output Pipeline:
       1) If user passed manual English style keywords -> directly search Civitai (no VLM key needed).
-      2) Otherwise run full-catalog + contact-sheet 6-dimension VLM visual review (`hybrid_rerank_local_with_vlm`).
-      3) Automatically query Civitai Top-5 when local coverage is insufficient or local library is empty.
+      2) If target base model is NAI (`nai_prompt` mode) -> directly generate NAI V4/V4.5 artist string
+         + Danbooru style tags + tailored negative tags (no local LoRA required).
+      3) Otherwise run full-catalog + contact-sheet 6-dimension VLM visual review (`hybrid_rerank_local_with_vlm`).
+      4) Automatically query Civitai Top-5 (+ HuggingFace / LiblibAI links for MOSS / Z-Image / Custom)
+         when local coverage is insufficient or local library has no LoRAs for the chosen base model.
     """
     updated_local = local_result
     vlm_meta: Dict[str, Any] = {}
+    base_spec = config_manager.resolve_base_model_spec(base_model or civitai_base_model, custom_base_model)
+    civ_base = str(base_spec.get("civitai_base") or "All")
+    base_disp = str(base_spec.get("display_name") or civ_base)
 
     # 1) Optional manual keyword override (works even without VLM API key!)
     manual_kws = [x.strip() for x in re.split(r"[,;\n]+", manual_query or "") if x.strip()]
@@ -1003,13 +1160,43 @@ def run_online_pipeline(
         civitai_res = search_and_rerank_civitai(
             reference_image,
             keywords=manual_kws[:4],
-            base_model=civitai_base_model,
+            base_model=civ_base,
             top_k=5,
         )
         civitai_res["triggered"] = True
+        civitai_res["search_links"] = build_platform_search_links(manual_kws[:4], base_spec)
         return updated_local, civitai_res
 
-    # 2) Always run our best online 6-dimension visual review against full local catalog
+    # 2) NAI (NovelAI V4/V4.5) Direct Artist-String Mode (No Local LoRA Required)
+    if base_spec.get("mode") == "nai_prompt":
+        try:
+            updated_local = analyze_style_for_nai_vlm(
+                reference_image,
+                local_result,
+                provider_override=provider_override,
+            )
+            return updated_local, {
+                "ok": True,
+                "triggered": False,
+                "results": [],
+                "report": "✨ 已生成 NAI (NovelAI V4/V4.5) 专属画师串与标签配方，无需挂载本地 LoRA。",
+            }
+        except Exception as e:
+            vlm_warning = _sanitize_error_msg(str(e))
+            updated_local = dict(updated_local)
+            updated_local["vlm_error"] = vlm_warning
+            updated_local["report"] = (
+                f"NAI 画师串生成失败：{vlm_warning}\n"
+                f"请点右上角「⚙️ 设置」配置 DeepSeek / Gemini / Ollama 视觉模型 API。"
+            )
+            return updated_local, {
+                "ok": False,
+                "triggered": False,
+                "results": [],
+                "report": f"NAI 画师串生成失败：{vlm_warning}",
+            }
+
+    # 3) Standard LoRA Base Models: 6-dimension online visual review against filtered local catalog
     try:
         updated_local, vlm_meta = hybrid_rerank_local_with_vlm(
             reference_image,
@@ -1044,35 +1231,48 @@ def run_online_pipeline(
             "triggered": False,
             "style_prompt": vlm_meta.get("style_prompt", ""),
             "results": [],
-            "report": f"【在线视觉审查通过】本地匹配覆盖度 {vlm_meta.get('local_coverage', 0)}%，无需额外去 C 站补货。"
+            "report": f"【在线视觉审查通过 · {base_disp}】本地匹配覆盖度 {vlm_meta.get('local_coverage', 0)}%，无需额外在线补货。"
                       + (f"\n辅助画风词：{vlm_meta['style_prompt']}" if vlm_meta.get("style_prompt") else ""),
         }
 
-    # 3) Local coverage low or empty -> search Civitai Top 5
+    # 4) Local coverage low or empty -> search Civitai Top 5 + multi-platform search links
     keywords = vlm_meta.get("keywords") or []
     style_prompt = vlm_meta.get("style_prompt") or ""
+    extra_links = build_platform_search_links(keywords, base_spec)
     if not keywords:
         return updated_local, {
             "ok": True,
-            "triggered": False,
+            "triggered": True,
+            "base_model": base_disp,
+            "style_prompt": style_prompt,
             "results": [],
-            "report": "本地覆盖度偏低，且未提取到 C 站检索词。",
+            "search_links": extra_links,
+            "report": f"本地暂无足够的 {base_disp} 风格 LoRA，可通过下方平台直链检索补充。",
         }
 
     try:
         civitai_res = search_and_rerank_civitai(
             reference_image,
             keywords=keywords,
-            base_model=civitai_base_model,
+            base_model=civ_base,
             top_k=5,
             style_prompt=style_prompt,
         )
         civitai_res["triggered"] = True
+        civitai_res["base_model"] = base_disp
+        civitai_res["search_links"] = extra_links
+        if base_spec.get("extra_search_platforms"):
+            civitai_res["platform_note"] = (
+                f"当前底模为 {base_disp}：除下方 C 站参考模型外，建议优先点 HuggingFace / LiblibAI 直搜 {base_disp} 专用 LoRA。"
+            )
         return updated_local, civitai_res
     except Exception as e:
         return updated_local, {
             "ok": False,
             "triggered": True,
+            "base_model": base_disp,
+            "style_prompt": style_prompt,
             "results": [],
-            "report": f"【C 站检索异常】{_sanitize_error_msg(str(e))}",
+            "search_links": extra_links,
+            "report": f"【C 站检索异常】{_sanitize_error_msg(str(e))}（仍可点下方 HuggingFace / LiblibAI / Civitai 链接直接搜索）",
         }

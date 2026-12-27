@@ -76,7 +76,11 @@ class RefStyleLoRAIndexer:
                     },
                 ),
                 "force_rebuild": ("BOOLEAN", {"default": False}),
-            }
+            },
+            "optional": {
+                "base_model": (config_manager.BASE_MODEL_NODE_CHOICES, {"default": "Krea 2"}),
+                "custom_base_model": ("STRING", {"default": "", "multiline": False}),
+            },
         }
 
     def run_index(
@@ -85,12 +89,16 @@ class RefStyleLoRAIndexer:
         lora_subfolder: str,
         exclude_subfolders: str,
         force_rebuild: bool,
+        base_model: str = "Krea 2",
+        custom_base_model: str = "",
     ) -> Tuple[str]:
         res = style_engine.build_or_update_index(
             profile_name=profile_name,
             lora_subfolder=lora_subfolder,
             exclude_subfolders=exclude_subfolders,
             force_rebuild=force_rebuild,
+            base_model=base_model,
+            custom_base_model=custom_base_model,
         )
         return (res["report"],)
 
@@ -131,6 +139,7 @@ class RefStyleLoRAMatcher:
                 "clip": ("CLIP",),
                 "base_prompt": ("STRING", {"default": "", "multiline": True, "forceInput": False}),
                 "exclude_loras": ("STRING", {"default": "", "multiline": False}),
+                "custom_base_model": ("STRING", {"default": "", "multiline": False}),
                 "api_provider": (provider_choices, {"default": "default"}),
             },
         }
@@ -151,25 +160,38 @@ class RefStyleLoRAMatcher:
         clip: Any = None,
         base_prompt: str = "",
         exclude_loras: str = "",
+        custom_base_model: str = "",
         api_provider: str = "default",
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)
+        eff_base = custom_base_model.strip() or civitai_base_model
+        base_spec = config_manager.resolve_base_model_spec(eff_base, custom_base_model)
 
-        json_p = style_engine.get_profile_cache_path(profile_name)
-        if not json_p.is_file():
-            cfg = config_manager.load_raw_config()
-            style_engine.build_or_update_index(
-                profile_name=profile_name,
-                lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
-                exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
-                force_rebuild=False,
-            )
+        if base_spec.get("mode") != "nai_prompt":
+            json_p = style_engine.get_profile_cache_path(profile_name)
+            need_scan = not json_p.is_file()
+            if not need_scan:
+                cached = style_engine.load_index(profile_name)
+                if int(cached.get("schema_version") or 0) < 3 or str(cached.get("base_model") or "") != base_spec["id"]:
+                    need_scan = True
+            if need_scan:
+                cfg = config_manager.load_raw_config()
+                style_engine.build_or_update_index(
+                    profile_name=profile_name,
+                    lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
+                    exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
+                    force_rebuild=False,
+                    base_model=eff_base,
+                    custom_base_model=custom_base_model,
+                )
 
         local_catalog = style_engine.prepare_local_catalog(
             ref_pil,
             profile_name=profile_name,
             slot_exclusive=slot_exclusive,
             exclude_loras=exclude_loras,
+            base_model=eff_base,
+            custom_base_model=custom_base_model,
         )
 
         local_res, civ_res = civitai_fallback.run_online_pipeline(
@@ -184,6 +206,8 @@ class RefStyleLoRAMatcher:
             slot_exclusive=slot_exclusive,
             weight_scale=weight_scale,
             provider_override=None if api_provider == "default" else api_provider,
+            base_model=eff_base,
+            custom_base_model=custom_base_model,
         )
         civitai_report = civ_res.get("report", "")
 

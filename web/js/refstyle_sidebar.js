@@ -521,17 +521,35 @@ function renderRefStylePanel(container) {
     lastResult: null,
     editedMatches: [],
     editedCharMatches: [],
+    naiCharTags: [],
+    lastNaiRecipe: null,
     statusData: null,
     cachedConfig: null,
     sessionTokens: 0,
+    baseModelInitialized: false,
+  };
+
+  const DEFAULT_BASE_PRESETS = {
+    krea2: { id: "krea2", label: "Krea 2", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: true },
+    moss: { id: "moss", label: "MOSS-Image", mode: "lora", default_prompt_mode: "moss_tags", enable_krea2_catalog: false },
+    nai: { id: "nai", label: "NAI (NovelAI V4/V4.5)", mode: "nai_prompt", default_prompt_mode: "nai_artist", enable_krea2_catalog: false },
+    illustrious: { id: "illustrious", label: "Illustrious (IL)", mode: "lora", default_prompt_mode: "danbooru_tags", enable_krea2_catalog: false },
+    noobai: { id: "noobai", label: "NoobAI", mode: "lora", default_prompt_mode: "danbooru_tags", enable_krea2_catalog: false },
+    pony: { id: "pony", label: "Pony", mode: "lora", default_prompt_mode: "danbooru_tags", enable_krea2_catalog: false },
+    flux: { id: "flux", label: "Flux.1 D", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: false },
+    sdxl: { id: "sdxl", label: "SDXL 1.0", mode: "lora", default_prompt_mode: "danbooru_tags", enable_krea2_catalog: false },
+    zimage: { id: "zimage", label: "Z-Image / Qwen", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: false },
+    sd15: { id: "sd15", label: "SD 1.5", mode: "lora", default_prompt_mode: "danbooru_tags", enable_krea2_catalog: false },
+    all: { id: "all", label: "All (全部底模)", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: false },
+    custom: { id: "custom", label: "自定义底模", mode: "lora", default_prompt_mode: "natural_en", enable_krea2_catalog: false },
   };
 
   root.innerHTML = `
     <!-- Clean 1-Line Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.1.0</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.2.0</span></div>
       <div class="rsl-btn-row">
-        <button class="rsl-btn rsl-btn-sm" data-act="index" title="秒速增量扫描本地画风 LoRA（自动联动图鉴封面）">🔄 扫库</button>
+        <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
         <button class="rsl-btn rsl-btn-sm" data-act="settings" title="配置视觉 API 与目录">⚙️ 设置</button>
       </div>
     </div>
@@ -549,7 +567,8 @@ function renderRefStylePanel(container) {
     <div class="rsl-status-strip">
       <span class="rsl-pill rsl-pill-warn" data-role="provider-pill" data-act="open-settings-pill">检测模型配置...</span>
       <div class="rsl-btn-row" style="gap:5px;">
-        <span class="rsl-pill rsl-pill-link rsl-hidden" data-role="catalog-pill" title="已自动联动 Krea2 图鉴插件，无封面 LoRA 也可补全预览图与中文说明">🔗 图鉴联动</span>
+        <span class="rsl-pill rsl-pill-link rsl-hidden" data-role="catalog-pill" title="已自动联动 Krea2 图鉴插件（仅 Krea 2 底模生效）">🔗 图鉴联动</span>
+        <span class="rsl-pill rsl-pill-slot rsl-hidden" data-role="nai-pill" title="NAI 画师串模式：无需本地 LoRA，直接输出画师串与标签配方">✨ NAI 画师串</span>
         <span style="font-size:11px; color:#94a3b8;" data-role="profile-summary"></span>
       </div>
     </div>
@@ -648,43 +667,50 @@ function renderRefStylePanel(container) {
         <input type="file" accept="image/*" data-role="file-input" class="rsl-hidden" />
         <div class="rsl-drop-hint" data-role="drop-hint">
           <b>点击 / 拖入参考图</b>，或按 <b>Ctrl+V</b> 粘贴截图<br/>
-          <span style="font-size:11px; color:#64748b;">在线六维画风审查 · 角色识别 · 0 显存占用</span>
+          <span style="font-size:11px; color:#64748b;">多底模自选 · 六维画风审查 · 角色识别 · 0 显存</span>
         </div>
         <img data-role="preview-img" class="rsl-hidden" />
       </div>
 
+      <!-- Single-Row Target Base Model Selector -->
+      <div style="display:flex; align-items:center; gap:6px;">
+        <label style="font-size:11.5px; color:#94a3b8; white-space:nowrap;">🎯 目标底模</label>
+        <select class="rsl-select" data-in="base_model" style="flex:1;">
+          <option value="krea2">Krea 2</option>
+          <option value="moss">MOSS-Image</option>
+          <option value="nai">NAI (NovelAI V4/V4.5 · 画师串)</option>
+          <option value="illustrious">Illustrious (IL)</option>
+          <option value="noobai">NoobAI</option>
+          <option value="pony">Pony</option>
+          <option value="flux">Flux.1 D</option>
+          <option value="sdxl">SDXL 1.0</option>
+          <option value="zimage">Z-Image / Qwen</option>
+          <option value="sd15">SD 1.5</option>
+          <option value="all">All (全部底模)</option>
+          <option value="custom">自定义底模...</option>
+        </select>
+      </div>
+      <input class="rsl-input rsl-hidden" data-in="custom_base_model" placeholder="输入自定义底模名称（如：HiDream / Chroma / Lumina 2）" />
+
       <div class="rsl-toggles">
         <label class="rsl-check-row">
           <input type="checkbox" data-in="enable_character_match" checked />
-          <span>识别角色 LoRA</span>
+          <span data-role="char-toggle-label">识别角色 LoRA</span>
         </label>
-        <label class="rsl-check-row">
+        <label class="rsl-check-row" data-role="slot-toggle-wrap">
           <input type="checkbox" data-in="slot_exclusive" checked />
           <span>4槽防打架</span>
         </label>
       </div>
 
       <details class="rsl-details">
-        <summary>▸ 高级选项（档案 / 权重上限 / PNG直读 / C站底模）</summary>
+        <summary>▸ 高级选项（档案 / 权重上限 / PNG直读 / 屏蔽词）</summary>
         <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
+          <div class="rsl-field">
+            <label>本地档案名（留空按当前底模自动隔离防串库）</label>
+            <input class="rsl-input" data-in="profile_name" value="" placeholder="留空自动隔离（Krea 2 用默认档案）" />
+          </div>
           <div class="rsl-grid2">
-            <div class="rsl-field">
-              <label>本地档案名</label>
-              <input class="rsl-input" data-in="profile_name" value="" placeholder="default_style" />
-            </div>
-            <div class="rsl-field">
-              <label>C 站目标底模</label>
-              <select class="rsl-select" data-in="civitai_base_model">
-                <option value="Krea 2">Krea 2</option>
-                <option value="Flux.1 D">Flux.1 D</option>
-                <option value="SDXL 1.0">SDXL 1.0</option>
-                <option value="Illustrious">Illustrious</option>
-                <option value="NoobAI">NoobAI</option>
-                <option value="Pony">Pony</option>
-                <option value="SD 1.5">SD 1.5</option>
-                <option value="All">All (全底模)</option>
-              </select>
-            </div>
             <div class="rsl-field">
               <label>最多推荐数（上限）</label>
               <input type="number" class="rsl-input" data-in="max_loras" value="8" min="1" max="8" />
@@ -714,7 +740,7 @@ function renderRefStylePanel(container) {
         </div>
       </details>
 
-      <button class="rsl-btn rsl-btn-primary" data-act="match">✨ 开始识别画风与角色</button>
+      <button class="rsl-btn rsl-btn-primary" data-act="match" data-role="match-btn">✨ 开始识别画风与角色</button>
     </div>
 
     <div data-role="main-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
@@ -725,6 +751,35 @@ function renderRefStylePanel(container) {
       <summary style="color:#a5b4fc; font-weight:700; font-size:12.5px;">🔎 六维视觉画风拆解</summary>
       <div data-role="analysis-body" style="display:flex; flex-direction:column; gap:4px; font-size:11.5px; line-height:1.45; color:#cbd5e1; margin-top:4px;"></div>
     </details>
+
+    <!-- NAI (NovelAI V4/V4.5) Direct Artist String & Tag Recipe Card -->
+    <div class="rsl-card rsl-hidden" data-role="nai-card" style="border-color:rgba(168,85,247,0.55);">
+      <div class="rsl-card-head">
+        <span class="rsl-card-title" style="color:#d8b4fe;">✨ NAI 专属画师串与风格配方</span>
+        <span class="rsl-pill rsl-pill-ok">免本地 LoRA</span>
+      </div>
+      <div class="rsl-field">
+        <label>画师串（Artist Blend）</label>
+        <div data-role="nai-artist-box" style="background:#0d121d; border:1px solid #312e81; border-radius:6px; padding:7px 8px; font-size:11.5px; color:#e9d5ff; word-break:break-word; user-select:all;"></div>
+      </div>
+      <div data-role="nai-breakdown" style="display:flex; flex-direction:column; gap:3px; font-size:11px; color:#cbd5e1;"></div>
+      <div class="rsl-field">
+        <label>画风 / 光影 / 构图 Danbooru 标签</label>
+        <div data-role="nai-style-box" style="background:#0d121d; border:1px solid #25324a; border-radius:6px; padding:7px 8px; font-size:11.5px; color:#93c5fd; word-break:break-word; user-select:all;"></div>
+      </div>
+      <div class="rsl-field">
+        <label>负面词建议（Undesired Content）</label>
+        <div data-role="nai-neg-box" style="background:#0d121d; border:1px solid #3f2233; border-radius:6px; padding:6px 8px; font-size:11px; color:#fda4af; word-break:break-word; user-select:all;"></div>
+      </div>
+      <div class="rsl-btn-row" style="gap:5px;">
+        <button class="rsl-btn rsl-btn-accent rsl-btn-sm" style="flex:1;" data-act="nai-copy-full">📋 复制完整 NAI 正面串</button>
+        <button class="rsl-btn rsl-btn-sm" data-act="nai-to-pw" title="填入下方提示词工坊继续微调">✍️ 送入工坊</button>
+      </div>
+      <div class="rsl-btn-row" style="gap:5px;">
+        <button class="rsl-btn rsl-btn-sm" style="flex:1;" data-act="nai-copy-artists">复制画师串</button>
+        <button class="rsl-btn rsl-btn-sm" style="flex:1;" data-act="nai-copy-neg">复制负面词</button>
+      </div>
+    </div>
 
     <!-- Character LoRA Result Card -->
     <div class="rsl-card rsl-hidden" data-role="character-card">
@@ -756,11 +811,12 @@ function renderRefStylePanel(container) {
       </div>
     </div>
 
-    <!-- Civitai Online Recommendations (Only shown when needed) -->
+    <!-- Civitai / Multi-Platform Online Recommendations (Only shown when needed) -->
     <div class="rsl-card rsl-hidden" data-role="civitai-card">
-      <span class="rsl-card-title" style="color:#fcd34d;">🌐 C 站画风推荐</span>
+      <span class="rsl-card-title" style="color:#fcd34d;" data-role="civitai-title">🌐 在线画风 LoRA 推荐</span>
       <div data-role="civitai-note" style="font-size:11.5px; color:#cbd5e1; white-space:pre-wrap;"></div>
       <div data-role="civitai-list" style="display:flex; flex-direction:column; gap:6px;"></div>
+      <div data-role="civitai-links" class="rsl-btn-row" style="gap:5px;"></div>
     </div>
 
     <!-- Minimalist Unified Prompt Workbench -->
@@ -771,10 +827,12 @@ function renderRefStylePanel(container) {
           <select class="rsl-select" data-pw="style_mode" style="width:auto; padding:2px 6px; font-size:11px;">
             <option value="natural_en">自然英文</option>
             <option value="natural_zh">中文自然语言</option>
+            <option value="moss_tags">MOSS 结构标签</option>
+            <option value="nai_artist">NAI 画师串+标签</option>
             <option value="danbooru_tags">Danbooru标签</option>
           </select>
           <button class="rsl-btn rsl-btn-sm" data-act="pw-read-canvas" title="读取画布正面提示词">📥 读画布</button>
-          <button class="rsl-btn rsl-btn-sm" data-act="pw-add-triggers" title="插入已选 LoRA 触发词">+触发词</button>
+          <button class="rsl-btn rsl-btn-sm" data-act="pw-add-triggers" title="插入已选 LoRA 触发词或 NAI 画师串">+触发词</button>
         </div>
       </div>
 
@@ -844,6 +902,81 @@ function renderRefStylePanel(container) {
     reader.readAsDataURL(file);
   }
 
+  function getSelectedBaseModelInfo() {
+    const bid = ($('[data-in="base_model"]')?.value || "krea2").trim();
+    const customName = ($('[data-in="custom_base_model"]')?.value || "").trim();
+    const presetsList = state.statusData?.base_model_presets || [];
+    const found = presetsList.find((p) => p.id === bid) || DEFAULT_BASE_PRESETS[bid] || DEFAULT_BASE_PRESETS.krea2;
+    const displayName = bid === "custom" ? (customName || "自定义底模") : (found.display_name || found.label || bid);
+    return { ...found, id: bid, customName, displayName };
+  }
+
+  function expectedProfileForBase(bmInfo) {
+    const defProf = state.statusData?.defaults?.profile_name || "default_style";
+    if (bmInfo.id === "krea2" || bmInfo.id === "all") return defProf;
+    if (bmInfo.id === "custom") {
+      const slug = (bmInfo.customName || "custom").toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff_-]+/g, "_").replace(/^_+|_+$/g, "") || "custom";
+      return `style_custom_${slug.slice(0, 28)}`;
+    }
+    return `style_${bmInfo.id}`;
+  }
+
+  function syncBaseModelUI(autoSwitchPromptMode = false) {
+    const bm = getSelectedBaseModelInfo();
+    const isNai = bm.mode === "nai_prompt";
+    const isCustom = bm.id === "custom";
+
+    const customIn = $('[data-in="custom_base_model"]');
+    if (customIn) customIn.classList.toggle("rsl-hidden", !isCustom);
+
+    const slotWrap = $('[data-role="slot-toggle-wrap"]');
+    if (slotWrap) slotWrap.classList.toggle("rsl-hidden", isNai);
+
+    const charLbl = $('[data-role="char-toggle-label"]');
+    if (charLbl) charLbl.textContent = isNai ? "识别角色标签" : "识别角色 LoRA";
+
+    const matchBtn = $('[data-role="match-btn"]');
+    if (matchBtn) {
+      matchBtn.textContent = isNai
+        ? "✨ 生成 NAI 画师串与角色配方"
+        : `✨ 开始识别画风与角色（${bm.displayName}）`;
+    }
+
+    const naiPill = $('[data-role="nai-pill"]');
+    if (naiPill) naiPill.classList.toggle("rsl-hidden", !isNai);
+
+    const catPill = $('[data-role="catalog-pill"]');
+    if (catPill) {
+      const linked = Boolean(state.statusData?.catalog_linkage?.linked);
+      if (linked && bm.enable_krea2_catalog) {
+        catPill.classList.remove("rsl-hidden");
+        catPill.textContent = `🔗 图鉴联动 (${state.statusData.catalog_linkage.entries})`;
+      } else {
+        catPill.classList.add("rsl-hidden");
+      }
+    }
+
+    if (autoSwitchPromptMode) {
+      const pwSel = $('[data-pw="style_mode"]');
+      if (pwSel && bm.default_prompt_mode) {
+        pwSel.value = bm.default_prompt_mode;
+      }
+    }
+
+    const summaryEl = $('[data-role="profile-summary"]');
+    if (summaryEl) {
+      if (isNai) {
+        summaryEl.textContent = "免本地 LoRA";
+      } else {
+        const profiles = state.statusData?.profiles || [];
+        const manualProf = ($('[data-in="profile_name"]')?.value || "").trim();
+        const targetProf = manualProf || expectedProfileForBase(bm);
+        const curProf = profiles.find((p) => p.profile_name === targetProf && (!p.base_model || p.base_model === bm.id));
+        summaryEl.textContent = curProf ? `${curProf.count} 款 LoRA` : "首次自动扫库";
+      }
+    }
+  }
+
   async function refreshStatus() {
     try {
       const data = await apiGet("/refstyle/status");
@@ -866,25 +999,26 @@ function renderRefStylePanel(container) {
         guideBanner?.classList.remove("rsl-hidden");
       }
 
-      const catPill = $('[data-role="catalog-pill"]');
-      if (data.catalog_linkage?.linked) {
-        catPill.classList.remove("rsl-hidden");
-        catPill.textContent = `🔗 图鉴联动 (${data.catalog_linkage.entries})`;
+      if (!state.baseModelInitialized) {
+        state.baseModelInitialized = true;
+        let savedBm = "";
+        let savedCustom = "";
+        try {
+          savedBm = localStorage.getItem("rsl_base_model") || "";
+          savedCustom = localStorage.getItem("rsl_custom_base_model") || "";
+        } catch {}
+        const initBm = savedBm || data.defaults?.base_model || "krea2";
+        const bmSel = $('[data-in="base_model"]');
+        if (bmSel && [...bmSel.options].some((o) => o.value === initBm)) {
+          bmSel.value = initBm;
+        }
+        const customIn = $('[data-in="custom_base_model"]');
+        if (customIn && (savedCustom || data.defaults?.custom_base_model)) {
+          customIn.value = savedCustom || data.defaults.custom_base_model;
+        }
+        syncBaseModelUI(true);
       } else {
-        catPill.classList.add("rsl-hidden");
-      }
-
-      const profiles = data.profiles || [];
-      const defaultProf = data.defaults?.profile_name || "default_style";
-      const profInput = $('[data-in="profile_name"]');
-      const curName = profInput.value.trim() || defaultProf;
-      const curProf = profiles.find((p) => p.profile_name === curName) || profiles[0];
-      if (curProf) {
-        profInput.value = curProf.profile_name;
-        $('[data-role="profile-summary"]').textContent = `${curProf.count} 款 LoRA`;
-      } else {
-        profInput.value = curName;
-        $('[data-role="profile-summary"]').textContent = "首次自动扫库";
+        syncBaseModelUI(false);
       }
     } catch (e) {
       showToast("main-msg", `状态读取失败：${e}`, "err");
@@ -998,6 +1132,7 @@ function renderRefStylePanel(container) {
     const charBadge = $('[data-role="char-badge"]');
     charList.innerHTML = "";
     state.editedCharMatches = [];
+    state.naiCharTags = [];
     if (!cm) {
       charCard.classList.add("rsl-hidden");
       return;
@@ -1012,13 +1147,41 @@ function renderRefStylePanel(container) {
       charList.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">未识别到已知游戏/动漫角色（如需指定可在下方输入）。</div>`;
     } else {
       const foundCnt = cm.characters.filter((c) => c.status === "found_local" && c.local_lora).length;
-      charBadge.className = `rsl-pill ${foundCnt > 0 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
-      charBadge.textContent = foundCnt > 0 ? `本地命中 ${foundCnt} 个` : "本地未装 · 已找链";
+      const naiTagCnt = cm.characters.filter((c) => c.status === "nai_tag").length;
+      if (naiTagCnt > 0) {
+        charBadge.className = "rsl-pill rsl-pill-ok";
+        charBadge.textContent = `NAI 标签 ${naiTagCnt} 个`;
+      } else {
+        charBadge.className = `rsl-pill ${foundCnt > 0 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
+        charBadge.textContent = foundCnt > 0 ? `本地命中 ${foundCnt} 个` : "本地未装 · 已找链";
+      }
 
       for (const ch of cm.characters) {
         const titleStr = [ch.name_zh, ch.name_en].filter(Boolean).join(" / ") || "未知角色";
         const franStr = [ch.franchise_zh, ch.franchise_en].filter(Boolean).join(" · ");
-        if (ch.status === "found_local" && ch.local_lora) {
+        if (ch.status === "nai_tag") {
+          const ntag = String(ch.nai_tag || ch.name_en || "").trim();
+          if (ntag && !state.naiCharTags.includes(ntag)) state.naiCharTags.push(ntag);
+          const box = document.createElement("div");
+          box.style.cssText = "background:#171324; border:1px solid rgba(168,85,247,0.55); border-radius:8px; padding:8px; display:flex; flex-direction:column; gap:5px;";
+          box.innerHTML = `
+            <div class="rsl-lora-head">
+              <span class="rsl-lora-name" style="color:#f9a8d4;">${escapeHtml(titleStr)}</span>
+              <span class="rsl-pill rsl-pill-ok">NAI 标签 · ${Number(ch.confidence || 0)}%</span>
+            </div>
+            <div class="rsl-lora-meta">
+              <b>${escapeHtml(franStr || "已知角色")}</b>${ch.reason ? ` · ${escapeHtml(ch.reason)}` : ""}
+            </div>
+            ${ntag ? `<div style="background:#0d121d; border:1px solid #312e81; border-radius:5px; padding:5px 7px; font-size:11.5px; color:#e9d5ff; user-select:all;">${escapeHtml(ntag)}</div>` : ""}
+            ${ntag ? `
+              <div class="rsl-btn-row" style="gap:5px;">
+                <button class="rsl-btn rsl-btn-sm" data-act="copy-text" data-copy="${escapeHtml(ntag)}">📋 复制角色标签</button>
+                <button class="rsl-btn rsl-btn-sm" data-act="append-pw" data-copy="${escapeHtml(ntag)}">+ 插入工坊</button>
+              </div>
+            ` : ""}
+          `;
+          charList.appendChild(box);
+        } else if (ch.status === "found_local" && ch.local_lora) {
           const loc = ch.local_lora;
           const cIdx = state.editedCharMatches.length;
           state.editedCharMatches.push({
@@ -1105,8 +1268,9 @@ function renderRefStylePanel(container) {
             </div>
             ${dlHtml}
             <div class="rsl-btn-row">
-              ${links.civitai_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(links.civitai_search)}" target="_blank" rel="noopener noreferrer">🔍 Civitai 搜角色 ↗</a>` : ""}
-              ${links.liblib_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(links.liblib_search)}" target="_blank" rel="noopener noreferrer">🔍 Liblib 搜中文版 ↗</a>` : ""}
+              ${links.civitai_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(links.civitai_search)}" target="_blank" rel="noopener noreferrer">🔍 Civitai ↗</a>` : ""}
+              ${links.huggingface_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(links.huggingface_search)}" target="_blank" rel="noopener noreferrer">🤗 HuggingFace ↗</a>` : ""}
+              ${links.liblib_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(links.liblib_search)}" target="_blank" rel="noopener noreferrer">🔍 Liblib ↗</a>` : ""}
             </div>
           `;
           charList.appendChild(box);
@@ -1118,9 +1282,11 @@ function renderRefStylePanel(container) {
 
   function renderMatchResults(data) {
     const card = $('[data-role="results-card"]');
+    const naiCard = $('[data-role="nai-card"]');
     const list = $('[data-role="matches-list"]');
     list.innerHTML = "";
     state.lastResult = data;
+    state.lastNaiRecipe = data.nai_recipe || null;
     state.editedMatches = (data.matches || []).map((m) => ({ ...m, checked: true }));
     renderCharacterMatchCard(data.character_match);
 
@@ -1145,80 +1311,110 @@ function renderRefStylePanel(container) {
       anaCard.classList.add("rsl-hidden");
     }
 
-    const cov = Number(data.local_coverage || Math.round(Number(data.fit_score || 0) * 100));
-    const badge = $('[data-role="fit-badge"]');
-    if (data.metadata_hit) {
-      badge.className = "rsl-pill rsl-pill-ok";
-      badge.textContent = "⚡ PNG 元数据 100% 还原";
-    } else if (state.editedMatches.length) {
-      badge.className = `rsl-pill ${cov >= 60 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
-      badge.textContent = `匹配度 ${cov}% · ${state.editedMatches.length} 款`;
+    // NAI (NovelAI V4/V4.5) Direct Artist-String Card
+    const isNaiMode = data.base_model_mode === "nai_prompt" || Boolean(data.nai_recipe);
+    if (isNaiMode && data.nai_recipe) {
+      const nr = data.nai_recipe;
+      $('[data-role="nai-artist-box"]').textContent = nr.artist_string || "(无)";
+      $('[data-role="nai-style-box"]').textContent = nr.style_tags || "(无)";
+      $('[data-role="nai-neg-box"]').textContent = nr.negative_tags || "";
+      const bdEl = $('[data-role="nai-breakdown"]');
+      bdEl.innerHTML = (nr.artist_breakdown || [])
+        .map((b) => `<div><code style="color:#e9d5ff;">${escapeHtml(b.syntax || b.artist)}</code>${b.role ? ` — ${escapeHtml(b.role)}` : ""}</div>`)
+        .join("");
+      naiCard.classList.remove("rsl-hidden");
+      card.classList.add("rsl-hidden");
     } else {
-      badge.className = "rsl-pill rsl-pill-warn";
-      badge.textContent = "本地暂无匹配";
+      naiCard.classList.add("rsl-hidden");
+      const cov = Number(data.local_coverage || Math.round(Number(data.fit_score || 0) * 100));
+      const badge = $('[data-role="fit-badge"]');
+      const baseTag = data.base_model_label ? `${data.base_model_label} · ` : "";
+      if (data.metadata_hit) {
+        badge.className = "rsl-pill rsl-pill-ok";
+        badge.textContent = "⚡ PNG 元数据 100% 还原";
+      } else if (state.editedMatches.length) {
+        badge.className = `rsl-pill ${cov >= 60 ? "rsl-pill-ok" : "rsl-pill-warn"}`;
+        badge.textContent = `${baseTag}匹配 ${cov}% · ${state.editedMatches.length} 款`;
+      } else {
+        badge.className = "rsl-pill rsl-pill-warn";
+        badge.textContent = `${baseTag}本地暂无匹配`;
+      }
+
+      if (!state.editedMatches.length) {
+        list.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">本地暂未检测到匹配的 ${escapeHtml(data.base_model_label || "")} 画风 LoRA（已自动隔离其他底模防串库；可参考下方在线推荐或先放入该底模 LoRA 后点右上角「扫库」）。</div>`;
+      } else {
+        state.editedMatches.forEach((m, idx) => {
+          const row = document.createElement("div");
+          row.className = "rsl-lora-item";
+          const thumbUrl = m.preview_path
+            ? buildApiUrl(`/refstyle/preview?path=${encodeURIComponent(m.preview_path)}`)
+            : "";
+          const origModel = Number(m.strength_model || 0);
+          const origClip = Number(m.strength_clip || 0);
+          const clipRatio = origModel > 1e-4 ? origClip / origModel : 0.6;
+          const trigText = (m.triggers || []).join(", ");
+          row.innerHTML = `
+            ${thumbUrl
+              ? `<img class="rsl-lora-thumb" src="${escapeHtml(thumbUrl)}" alt="" />`
+              : `<div class="rsl-lora-thumb" title="无封面图（裸文件直连）">🎨</div>`}
+            <div>
+              <div class="rsl-lora-head">
+                <label class="rsl-check-row" style="gap:5px;">
+                  <input type="checkbox" data-mcheck="${idx}" checked />
+                  <span class="rsl-lora-name">${escapeHtml(m.display_name || m.filename)}</span>
+                </label>
+                <span class="rsl-pill rsl-pill-slot">${escapeHtml(m.slot_label || m.slot)}</span>
+              </div>
+              <div class="rsl-lora-meta">
+                ${m.vlm_reason ? `${escapeHtml(m.vlm_reason)}` : ""}
+                ${trigText ? `${m.vlm_reason ? "<br/>" : ""}触发词: <span style="color:#93c5fd;">${escapeHtml(trigText)}</span>` : ""}
+              </div>
+              <div class="rsl-slider-row">
+                <span style="font-size:11px; color:#94a3b8;">权重</span>
+                <input type="range" min="0.05" max="1.50" step="0.05" value="${Number(m.strength_model).toFixed(2)}" data-mslider="${idx}" />
+                <span class="rsl-slider-val" data-mval="${idx}">${Number(m.strength_model).toFixed(2)}</span>
+              </div>
+            </div>
+          `;
+          row.querySelector(`[data-mcheck="${idx}"]`).addEventListener("change", (ev) => {
+            state.editedMatches[idx].checked = ev.target.checked;
+          });
+          row.querySelector(`[data-mslider="${idx}"]`).addEventListener("input", (ev) => {
+            const v = Number(ev.target.value);
+            state.editedMatches[idx].strength_model = v;
+            state.editedMatches[idx].strength_clip = Number((v * clipRatio).toFixed(2));
+            row.querySelector(`[data-mval="${idx}"]`).textContent = v.toFixed(2);
+          });
+          list.appendChild(row);
+        });
+      }
+      card.classList.remove("rsl-hidden");
     }
 
-    if (!state.editedMatches.length) {
-      list.innerHTML = `<div style="color:#94a3b8; font-size:11.5px;">本地未匹配到对应画风 LoRA（可参考下方 C 站推荐或先点右上角「扫库」）。</div>`;
-    } else {
-      state.editedMatches.forEach((m, idx) => {
-        const row = document.createElement("div");
-        row.className = "rsl-lora-item";
-        const thumbUrl = m.preview_path
-          ? buildApiUrl(`/refstyle/preview?path=${encodeURIComponent(m.preview_path)}`)
-          : "";
-        const origModel = Number(m.strength_model || 0);
-        const origClip = Number(m.strength_clip || 0);
-        const clipRatio = origModel > 1e-4 ? origClip / origModel : 0.6;
-        const trigText = (m.triggers || []).join(", ");
-        row.innerHTML = `
-          ${thumbUrl
-            ? `<img class="rsl-lora-thumb" src="${escapeHtml(thumbUrl)}" alt="" />`
-            : `<div class="rsl-lora-thumb" title="无封面图（裸文件直连）">🎨</div>`}
-          <div>
-            <div class="rsl-lora-head">
-              <label class="rsl-check-row" style="gap:5px;">
-                <input type="checkbox" data-mcheck="${idx}" checked />
-                <span class="rsl-lora-name">${escapeHtml(m.display_name || m.filename)}</span>
-              </label>
-              <span class="rsl-pill rsl-pill-slot">${escapeHtml(m.slot_label || m.slot)}</span>
-            </div>
-            <div class="rsl-lora-meta">
-              ${m.vlm_reason ? `${escapeHtml(m.vlm_reason)}` : ""}
-              ${trigText ? `${m.vlm_reason ? "<br/>" : ""}触发词: <span style="color:#93c5fd;">${escapeHtml(trigText)}</span>` : ""}
-            </div>
-            <div class="rsl-slider-row">
-              <span style="font-size:11px; color:#94a3b8;">权重</span>
-              <input type="range" min="0.05" max="1.50" step="0.05" value="${Number(m.strength_model).toFixed(2)}" data-mslider="${idx}" />
-              <span class="rsl-slider-val" data-mval="${idx}">${Number(m.strength_model).toFixed(2)}</span>
-            </div>
-          </div>
-        `;
-        row.querySelector(`[data-mcheck="${idx}"]`).addEventListener("change", (ev) => {
-          state.editedMatches[idx].checked = ev.target.checked;
-        });
-        row.querySelector(`[data-mslider="${idx}"]`).addEventListener("input", (ev) => {
-          const v = Number(ev.target.value);
-          state.editedMatches[idx].strength_model = v;
-          state.editedMatches[idx].strength_clip = Number((v * clipRatio).toFixed(2));
-          row.querySelector(`[data-mval="${idx}"]`).textContent = v.toFixed(2);
-        });
-        list.appendChild(row);
-      });
-    }
-    card.classList.remove("rsl-hidden");
-
-    // Civitai Fallback Card
+    // Civitai / Multi-Platform Online Recommendations Card
     const civCard = $('[data-role="civitai-card"]');
     const civList = $('[data-role="civitai-list"]');
     const civNote = $('[data-role="civitai-note"]');
+    const civLinks = $('[data-role="civitai-links"]');
+    const civTitle = $('[data-role="civitai-title"]');
     const civ = data.civitai || {};
     civList.innerHTML = "";
-    if (civ.results && civ.results.length > 0) {
-      civNote.textContent = civ.style_prompt
-        ? `提取画风词：${civ.style_prompt}`
-        : `关键词：${(civ.keywords || []).join(", ")}（${civ.base_model || ""}）`;
-      for (const item of civ.results) {
+    civLinks.innerHTML = "";
+    const slinks = civ.search_links || {};
+    const hasSearchLinks = Boolean(slinks.civitai_search || slinks.huggingface_search || slinks.liblib_search);
+    if ((civ.results && civ.results.length > 0) || (civ.triggered && hasSearchLinks)) {
+      if (civTitle) {
+        civTitle.textContent = civ.base_model
+          ? `🌐 在线画风推荐（${civ.base_model}）`
+          : "🌐 在线画风推荐";
+      }
+      const noteParts = [];
+      if (civ.platform_note) noteParts.push(civ.platform_note);
+      if (civ.style_prompt) noteParts.push(`提取画风词：${civ.style_prompt}`);
+      else if (civ.keywords?.length) noteParts.push(`检索关键词：${civ.keywords.join(", ")}`);
+      civNote.textContent = noteParts.join("\n");
+
+      for (const item of civ.results || []) {
         const crow = document.createElement("div");
         crow.className = "rsl-lora-item";
         const tw = (item.trained_words || []).join(", ");
@@ -1238,6 +1434,13 @@ function renderRefStylePanel(container) {
           </div>
         `;
         civList.appendChild(crow);
+      }
+      if (hasSearchLinks) {
+        civLinks.innerHTML = [
+          slinks.huggingface_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(slinks.huggingface_search)}" target="_blank" rel="noopener noreferrer">🤗 HuggingFace 搜 LoRA ↗</a>` : "",
+          slinks.liblib_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(slinks.liblib_search)}" target="_blank" rel="noopener noreferrer">🔍 LiblibAI 搜中文版 ↗</a>` : "",
+          slinks.civitai_search ? `<a class="rsl-btn rsl-btn-sm rsl-link" href="${safeHttpUrl(slinks.civitai_search)}" target="_blank" rel="noopener noreferrer">🔍 Civitai 搜画风 ↗</a>` : "",
+        ].filter(Boolean).join("");
       }
       civCard.classList.remove("rsl-hidden");
     } else {
@@ -1284,6 +1487,12 @@ function renderRefStylePanel(container) {
       ...state.editedMatches.filter((m) => m.checked),
     ];
     const trigs = [];
+    for (const nt of state.naiCharTags || []) {
+      if (nt && !trigs.includes(nt)) trigs.push(nt);
+    }
+    if (state.lastNaiRecipe?.artist_string) {
+      trigs.push(state.lastNaiRecipe.artist_string);
+    }
     for (const m of checked) {
       for (const t of m.triggers || []) {
         if (t && !trigs.includes(t)) trigs.push(t);
@@ -1294,6 +1503,22 @@ function renderRefStylePanel(container) {
 
   $('[data-cfg="active_provider"]').addEventListener("change", (ev) => {
     populateProviderForm(ev.target.value);
+  });
+
+  $('[data-in="base_model"]').addEventListener("change", () => {
+    const bm = getSelectedBaseModelInfo();
+    try {
+      localStorage.setItem("rsl_base_model", bm.id);
+    } catch {}
+    syncBaseModelUI(true);
+  });
+
+  $('[data-in="custom_base_model"]').addEventListener("input", () => {
+    const val = ($('[data-in="custom_base_model"]').value || "").trim();
+    try {
+      localStorage.setItem("rsl_custom_base_model", val);
+    } catch {}
+    syncBaseModelUI(false);
   });
 
   root.addEventListener("click", async (ev) => {
@@ -1388,11 +1613,18 @@ function renderRefStylePanel(container) {
         btn.disabled = false;
       }
     } else if (act === "index") {
+      const bm = getSelectedBaseModelInfo();
+      if (bm.mode === "nai_prompt") {
+        showToast("main-msg", "✨ 当前为 NAI (NovelAI) 画师串模式，无需扫描本地 LoRA，直接拖入参考图识别即可。", "info");
+        return;
+      }
       btn.disabled = true;
-      showToast("main-msg", "🔄 正在秒速扫描本地风格 LoRA（自动联动图鉴封面）...", "info");
+      showToast("main-msg", `🔄 正在按「${bm.displayName}」底模增量扫描本地风格 LoRA...`, "info");
       try {
         const res = await apiPost("/refstyle/index", {
-          profile_name: $('[data-in="profile_name"]').value.trim() || state.statusData?.defaults?.profile_name || "default_style",
+          profile_name: $('[data-in="profile_name"]').value.trim(),
+          base_model: bm.id,
+          custom_base_model: bm.customName,
           force_rebuild: false,
         });
         if (res.ok) {
@@ -1411,6 +1643,12 @@ function renderRefStylePanel(container) {
         showToast("main-msg", "请先点击、拖入或 Ctrl+V 粘贴一张参考图！", "err");
         return;
       }
+      const bm = getSelectedBaseModelInfo();
+      if (bm.id === "custom" && !bm.customName) {
+        showToast("main-msg", "请先在下方输入自定义底模名称（如 HiDream / Chroma / Lumina 2）。", "err");
+        $('[data-in="custom_base_model"]')?.focus();
+        return;
+      }
       btn.disabled = true;
       const manualQ = $('[data-in="manual_query"]').value.trim();
       if (!manualQ && !$('[data-in="read_png_metadata"]').checked) {
@@ -1422,21 +1660,24 @@ function renderRefStylePanel(container) {
       showToast(
         "main-msg",
         manualQ
-          ? `🌐 正在按「${manualQ}」直搜 C 站风格 LoRA...`
-          : "🧠 正在执行在线六维视觉画风审查与角色识别（约 10–30 秒）...",
+          ? `🌐 正在按「${manualQ}」直搜 ${bm.displayName} 风格 LoRA...`
+          : bm.mode === "nai_prompt"
+            ? "🧠 正在生成 NAI (NovelAI V4/V4.5) 专属画师串、风格标签与角色标签..."
+            : `🧠 正在执行「${bm.displayName}」在线六维画风审查与角色识别（约 10–30 秒）...`,
         "info"
       );
       try {
         const res = await apiPost("/refstyle/match", {
           image_b64: state.imageB64,
-          profile_name: $('[data-in="profile_name"]').value.trim() || state.statusData?.defaults?.profile_name || "default_style",
+          profile_name: $('[data-in="profile_name"]').value.trim(),
+          base_model: bm.id,
+          custom_base_model: bm.customName,
           max_loras: Number($('[data-in="max_loras"]').value || 8),
           max_single_weight: Number($('[data-in="max_single_weight"]').value || 1.0),
           max_total_weight: Number($('[data-in="max_total_weight"]').value || 3.5),
           slot_exclusive: $('[data-in="slot_exclusive"]').checked,
           read_png_metadata: $('[data-in="read_png_metadata"]').checked,
           enable_character_match: $('[data-in="enable_character_match"]').checked,
-          civitai_base_model: $('[data-in="civitai_base_model"]').value,
           exclude_loras: $('[data-in="exclude_loras"]').value.trim(),
           manual_query: manualQ,
         });
@@ -1445,6 +1686,8 @@ function renderRefStylePanel(container) {
           const tokStr = recordAndFormatTokens(res.token_usage);
           if (res.vlm_error) {
             showToast("main-msg", `⚠️ ${res.vlm_error}`, "err");
+          } else if (res.nai_recipe) {
+            showToast("main-msg", `✅ NAI 画师串与标签配方已生成${tokStr}！可直接一键复制或送入提示词工坊。`, "ok");
           } else {
             showToast("main-msg", `✅ 识别完成${tokStr}！可在下方微调权重或一键写入画布。`, "ok");
           }
@@ -1463,12 +1706,14 @@ function renderRefStylePanel(container) {
         showToast("main-msg", "请输入角色或组合名（如：妄想天使 / 知更鸟 / 守岸人）。", "err");
         return;
       }
+      const bm = getSelectedBaseModelInfo();
       btn.disabled = true;
-      showToast("main-msg", `🔍 正在查找「${q}」...`, "info");
+      showToast("main-msg", `🔍 正在按「${bm.displayName}」查找「${q}」...`, "info");
       try {
         const res = await apiPost("/refstyle/character_lookup", {
           query: q,
-          civitai_base_model: $('[data-in="civitai_base_model"]').value,
+          base_model: bm.id,
+          custom_base_model: bm.customName,
         });
         if (res.ok) {
           renderCharacterMatchCard(res);
@@ -1481,6 +1726,54 @@ function renderRefStylePanel(container) {
         showToast("main-msg", `查找异常：${e}`, "err");
       } finally {
         btn.disabled = false;
+      }
+    } else if (act === "nai-copy-full" || act === "nai-copy-artists" || act === "nai-copy-neg") {
+      const nr = state.lastNaiRecipe || {};
+      let txt = "";
+      if (act === "nai-copy-full") {
+        const charPrefix = (state.naiCharTags || []).join(", ");
+        txt = [charPrefix, nr.full_positive_recipe || ""].filter(Boolean).join(", ");
+      } else if (act === "nai-copy-artists") {
+        txt = nr.artist_string || "";
+      } else {
+        txt = nr.negative_tags || "";
+      }
+      if (!txt) {
+        showToast("main-msg", "当前没有可复制的 NAI 内容。", "info");
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(txt);
+        showToast("main-msg", "📋 已复制到剪贴板！", "ok");
+      } catch {
+        showToast("main-msg", `请手动复制：${txt}`, "info");
+      }
+    } else if (act === "nai-to-pw") {
+      const nr = state.lastNaiRecipe || {};
+      const charPrefix = (state.naiCharTags || []).join(", ");
+      const fullTxt = [charPrefix, nr.full_positive_recipe || ""].filter(Boolean).join(", ");
+      if (fullTxt) {
+        pwEditor.value = fullTxt;
+        const pwSel = $('[data-pw="style_mode"]');
+        if (pwSel) pwSel.value = "nai_artist";
+        showToast("pw-msg", "✍️ 已将 NAI 完整画师串与标签配方填入工坊！", "ok");
+      }
+    } else if (act === "copy-text") {
+      const txt = btn.getAttribute("data-copy") || "";
+      if (txt) {
+        try {
+          await navigator.clipboard.writeText(txt);
+          showToast("main-msg", `📋 已复制：${txt}`, "ok");
+        } catch {
+          showToast("main-msg", `请手动复制：${txt}`, "info");
+        }
+      }
+    } else if (act === "append-pw") {
+      const txt = (btn.getAttribute("data-copy") || "").trim();
+      if (txt) {
+        const cur = pwEditor.value.trim();
+        pwEditor.value = cur ? `${txt}, ${cur}` : txt;
+        showToast("pw-msg", `✅ 已插入角色标签：${txt}`, "ok");
       }
     } else if (act === "apply-canvas") {
       const checkedChars = state.editedCharMatches.filter((m) => m.checked);
@@ -1536,12 +1829,15 @@ function renderRefStylePanel(container) {
       const scope = act === "pw-reverse-style" ? "style_only" : "full";
       showToast("pw-msg", scope === "style_only" ? "🎨 正在反推纯画风/光影提示词..." : "🖼️ 正在反推参考图提示词...", "info");
       try {
+        const bm = getSelectedBaseModelInfo();
         const res = await apiPost("/refstyle/prompt_reverse", {
           image_b64: state.imageB64,
           style_mode: $('[data-pw="style_mode"]').value,
           reverse_scope: scope,
           triggers: scope === "full" ? getCheckedTriggersString() : "",
           extra_instruction: $('[data-pw="instruction"]').value.trim(),
+          base_model: bm.id,
+          custom_base_model: bm.customName,
         });
         if (res.ok && res.prompt) {
           pwEditor.value = res.prompt;
@@ -1576,6 +1872,7 @@ function renderRefStylePanel(container) {
       btn.disabled = true;
       showToast("pw-msg", msgTxt, "info");
       try {
+        const bm = getSelectedBaseModelInfo();
         const res = await apiPost("/refstyle/prompt_optimize", {
           draft_prompt: draft,
           action: apiAct,
@@ -1583,6 +1880,8 @@ function renderRefStylePanel(container) {
           image_b64: apiAct === "fuse_ref" ? state.imageB64 : "",
           triggers: getCheckedTriggersString(),
           user_instruction: $('[data-pw="instruction"]').value.trim(),
+          base_model: bm.id,
+          custom_base_model: bm.customName,
         });
         if (res.ok && res.prompt) {
           pwEditor.value = res.prompt;

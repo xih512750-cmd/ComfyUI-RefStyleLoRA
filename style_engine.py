@@ -277,6 +277,174 @@ def _read_safetensors_meta(path: Path) -> Dict[str, Any]:
         return {}
 
 
+def _extract_sidecar_base_model(lora_path: Path) -> str:
+    """Read Civitai/rgthree sidecar `baseModel` field if present."""
+    parent = lora_path.parent
+    stem = lora_path.stem
+    sidecars = (
+        Path(f"{lora_path}.rgthree-info.json"),
+        parent / f"{stem}.civitai.info",
+        parent / f"{stem}.info",
+        parent / f"{stem}.json",
+    )
+    for sc in sidecars:
+        if not sc.is_file():
+            continue
+        try:
+            data = json.loads(sc.read_text(encoding="utf-8", errors="replace"))
+            if not isinstance(data, dict):
+                continue
+            bm = (
+                data.get("baseModel")
+                or ((data.get("raw") or {}).get("civitai") or {}).get("baseModel")
+                or (data.get("modelVersion") or {}).get("baseModel")
+                or ""
+            )
+            bm_s = str(bm or "").strip()
+            if bm_s:
+                return bm_s
+        except Exception:
+            continue
+    return ""
+
+
+def _classify_base_model_text(text: str, *, strict_tokens: bool = False) -> str:
+    """
+    Map a base-model string, safetensors metadata text, or path into a canonical base ID:
+      krea2 | moss | illustrious | noobai | pony | flux | zimage | sdxl | sd15 | unknown
+    Ordered carefully so derivatives (Illustrious/NoobAI/Pony) match before generic SDXL,
+    and Krea 2 matches before Qwen/Z-Image.
+    """
+    s = str(text or "").strip().lower()
+    if not s:
+        return "unknown"
+
+    if re.search(r"krea[\s._-]?2|lora_krea2|krea-ai/krea|krea2", s):
+        return "krea2"
+    if re.search(r"openmoss|moss[\s._-]?image|(?<![a-z0-9])moss(?![a-z0-9])", s):
+        return "moss"
+    if re.search(r"illustrious|ilxl|(?<![a-z0-9])il(?:_xl|-xl|xl)(?![a-z0-9])", s):
+        return "illustrious"
+    if re.search(r"noob[\s._-]?ai|noobxl|(?<![a-z0-9])noob(?![a-z0-9])", s):
+        return "noobai"
+    if re.search(r"pony[\s._-]?diffusion|pdxl|(?<![a-z0-9])pony(?![a-z0-9])", s):
+        return "pony"
+    if re.search(r"flux(?:\.1|1|[\s._-]?dev|[\s._-]?schnell|[\s._-]?d|[\s._-]?s)?(?![a-z])", s):
+        return "flux"
+    if re.search(r"z[\s._-]?image|qwen[\s._-]?image|(?<![a-z0-9])qwen(?![a-z0-9])", s):
+        return "zimage"
+    if re.search(r"sd[\s._-]?xl|sdxl", s):
+        return "sdxl"
+    if re.search(r"sd[\s._-]?1\.?5|sd15|sd_v1|v1-5|stable-diffusion-v1", s):
+        return "sd15"
+
+    if not strict_tokens:
+        # Path/filename shorthand tokens (require clear separators to avoid false hits like "oil" or "nail")
+        if re.search(r"(?:^|[/\\_\-\s.])krea(?:$|[/\\_\-\s.\d])", s):
+            return "krea2"
+        if re.search(r"(?:^|[/\\_\-\s.])il(?:$|[/\\_\-\s.])", s):
+            return "illustrious"
+        if re.search(r"(?:^|[/\\_\-\s.])xl(?:$|[/\\_\-\s.])", s):
+            return "sdxl"
+
+    return "unknown"
+
+
+def detect_lora_base_model(
+    lora_path: Path,
+    rel_posix: str,
+    st_meta: Dict[str, Any],
+    krea2_catalog_hit: bool = False,
+) -> Tuple[str, str]:
+    """
+    Detect a LoRA's base model using:
+      1) Sidecar `.rgthree-info.json` / `.civitai.info` / `.info` `baseModel`
+      2) `.safetensors` header architecture/base fields (excluding `ss_vae_name` so Krea2's qwen VAE never misclassifies!)
+      3) Subfolder & filename tokens
+      4) Sibling Krea2 catalog membership (identification only)
+    Returns `(detected_base_id, raw_base_hint)`.
+    """
+    # 1) Sidecar baseModel (highest confidence)
+    sc_base = _extract_sidecar_base_model(lora_path)
+    if sc_base:
+        det = _classify_base_model_text(sc_base, strict_tokens=True)
+        if det != "unknown":
+            return det, sc_base
+
+    # 2) Safetensors header base/architecture metadata
+    meta_parts: List[str] = []
+    for k in (
+        "ss_base_model_version",
+        "modelspec.architecture",
+        "base_model",
+        "ss_network_module",
+        "ss_sd_model_name",
+        "modelspec.implementation",
+    ):
+        v = str(st_meta.get(k) or "").strip()
+        if v:
+            meta_parts.append(v)
+    if meta_parts:
+        joined = " | ".join(meta_parts)
+        det = _classify_base_model_text(joined, strict_tokens=True)
+        if det != "unknown":
+            return det, sc_base or meta_parts[0]
+
+    # 3) Path & filename keywords
+    det_path = _classify_base_model_text(rel_posix, strict_tokens=False)
+    if det_path != "unknown":
+        return det_path, sc_base or det_path
+
+    # 4) Known Krea2 catalog filename match (used purely for base identification even when catalog linkage is off)
+    if krea2_catalog_hit:
+        return "krea2", sc_base or "Krea 2 (Catalog)"
+
+    return "unknown", sc_base
+
+
+def matches_target_base_model(
+    detected_base: str,
+    target_spec: Dict[str, Any],
+    rel_posix: str = "",
+    filename: str = "",
+    raw_base_hint: str = "",
+) -> bool:
+    """
+    Decide whether a local LoRA is compatible with `target_spec`:
+      - `all`: accepts everything
+      - `nai`: returns False (NAI operates via direct artist strings, no local LoRA)
+      - Standard preset: accepts exact match OR `unknown` (non-destructive for stripped bare files),
+        strictly excludes LoRAs positively identified as a DIFFERENT base model!
+      - `custom`: excludes LoRAs positively identified as a standard preset (unless custom name matches it),
+        otherwise matches custom name tokens or keeps unlabeled `unknown`.
+    """
+    tid = str(target_spec.get("id") or "krea2").lower()
+    if tid == "all":
+        return True
+    if tid == "nai":
+        return False
+
+    det = str(detected_base or "unknown").lower()
+    if tid == "custom":
+        cname = str(target_spec.get("custom_name") or target_spec.get("display_name") or "").strip().lower()
+        if not cname or cname == "custom":
+            return True
+        hay = f"{rel_posix} {filename} {raw_base_hint}".lower()
+        if cname in hay:
+            return True
+        if det != "unknown":
+            return False
+        # For unknown bare files under custom base model, check token overlap if custom name has multiple words
+        toks = [t for t in re.split(r"[\s._/-]+", cname) if len(t) >= 3]
+        return any(t in hay for t in toks) if toks else True
+
+    if det == tid:
+        return True
+    if det == "unknown":
+        return True
+    return False
+
+
 def _extract_sidecar_remote_preview_url(lora_path: Path) -> str:
     """Extract first SFW image URL from `.rgthree-info.json` / `.civitai.info` / `.info`."""
     parent = lora_path.parent
@@ -631,6 +799,8 @@ def list_profiles() -> List[Dict[str, Any]]:
             meta = json.loads(jp.read_text(encoding="utf-8"))
             out.append({
                 "profile_name": meta.get("profile_name", jp.stem),
+                "base_model": meta.get("base_model", "krea2"),
+                "base_model_label": meta.get("base_model_label", "Krea 2"),
                 "count": len(meta.get("items") or []),
                 "preview_count": sum(1 for x in (meta.get("items") or []) if x.get("has_preview")),
                 "catalog_linked_count": sum(1 for x in (meta.get("items") or []) if x.get("preview_source") == "catalog_link"),
@@ -649,20 +819,33 @@ def build_or_update_index(
     exclude_subfolders: str = "",
     force_rebuild: bool = False,
     fetch_remote_thumbs: bool = False,
+    base_model: str = "krea2",
+    custom_base_model: str = "",
 ) -> Dict[str, Any]:
     """
-    Incrementally scan `models/loras/<lora_subfolder>` with 4-tier preview & metadata linkage:
+    Incrementally scan `models/loras/<lora_subfolder>` with base-model isolation
+    and 4-tier preview & metadata linkage:
       1) Local same-folder previews & sidecars
-      2) Sibling `ComfyUI-Krea2-LoRA-Catalog` auto-linkage (cover + title + Chinese notes + slot)
+      2) Sibling `ComfyUI-Krea2-LoRA-Catalog` auto-linkage (ONLY when target base_model is Krea 2!)
       3) Sidecar remote Civitai preview URL (optional lazy thumbnail cache)
       4) Bare `.safetensors` files STILL included so online VLM can match them by name/triggers!
     Saves lightweight JSON manifest (`index_cache/<profile>.json`) in milliseconds (0 VRAM).
     """
     t0 = time.perf_counter()
     cfg = config_manager.load_raw_config()
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    enable_krea2_cat = bool(base_spec.get("enable_krea2_catalog", False))
+
     slot_rules = cfg.get("slot_rules") or config_manager.DEFAULT_SLOT_RULES
     profile_notes = _load_profile_style_notes(profile_name)
-    catalog_map, catalog_info = _load_catalog_linkage_map()
+    # Load Krea2 catalog map privately so we can identify Krea2 files (preventing cross-base leak),
+    # while ONLY attaching Krea2 catalog covers/notes when target base model is actually Krea 2!
+    krea2_catalog_map, raw_catalog_info = _load_catalog_linkage_map()
+    catalog_info = (
+        raw_catalog_info
+        if enable_krea2_cat
+        else {"linked": False, "entries": 0, "plugin_name": ""}
+    )
 
     if not exclude_subfolders:
         exclude_subfolders = str(cfg.get("default_exclude_subfolders") or "")
@@ -674,10 +857,12 @@ def build_or_update_index(
     if not force_rebuild and json_path.is_file():
         try:
             old_meta = json.loads(json_path.read_text(encoding="utf-8"))
-            for item in old_meta.get("items") or []:
-                fp = item.get("fingerprint")
-                if fp:
-                    old_by_fp[fp] = item
+            # Invalidate reuse if the profile was previously built for a different base model
+            if str(old_meta.get("base_model") or "krea2") == base_spec["id"]:
+                for item in old_meta.get("items") or []:
+                    fp = item.get("fingerprint")
+                    if fp:
+                        old_by_fp[fp] = item
         except Exception:
             old_by_fp = {}
 
@@ -693,14 +878,15 @@ def build_or_update_index(
         subfolder_fallback_note = f"（未找到子目录 loras/{sub_clean}，已自动回退扫描整个 models/loras/）"
 
     scanned_files: List[Tuple[Path, Path]] = []
-    for root in lora_roots:
-        scan_dir = (root / effective_sub) if effective_sub else root
-        if not scan_dir.is_dir():
-            continue
-        for p in sorted(scan_dir.rglob("*")):
-            if not p.is_file() or p.suffix.lower() not in LORA_EXTS:
+    if base_spec["mode"] != "nai_prompt":
+        for root in lora_roots:
+            scan_dir = (root / effective_sub) if effective_sub else root
+            if not scan_dir.is_dir():
                 continue
-            scanned_files.append((root, p))
+            for p in sorted(scan_dir.rglob("*")):
+                if not p.is_file() or p.suffix.lower() not in LORA_EXTS:
+                    continue
+                scanned_files.append((root, p))
 
     new_items: List[Dict[str, Any]] = []
     added_count = 0
@@ -708,20 +894,32 @@ def build_or_update_index(
     moved_count = 0
     catalog_linked_count = 0
     bare_no_preview_count = 0
+    filtered_other_base_count = 0
     seen_fps = set()
 
     for root, lora_path in scanned_files:
         rel_os = os.path.relpath(str(lora_path), str(root))
         rel_posix = lora_path.relative_to(root).as_posix()
 
-        # Check optional sibling catalog linkage first (also tells us if a bare file is a tool/character LoRA)
-        linked = (
-            catalog_map.get(lora_path.name.lower())
-            or catalog_map.get(lora_path.stem.lower())
-            or catalog_map.get(_normalize_match_key(lora_path.name))
+        # Check Krea2 catalog match (used for base identification; metadata attached ONLY when enable_krea2_cat=True)
+        krea2_hit = (
+            krea2_catalog_map.get(lora_path.name.lower())
+            or krea2_catalog_map.get(lora_path.stem.lower())
+            or krea2_catalog_map.get(_normalize_match_key(lora_path.name))
         )
+        linked = krea2_hit if enable_krea2_cat else None
         linked_cat = str(linked.get("category") or "") if linked else ""
         if _should_exclude(rel_posix, exclude_tokens, linked_category=linked_cat):
+            continue
+
+        st_meta = _read_safetensors_meta(lora_path)
+        detected_base, raw_base_hint = detect_lora_base_model(
+            lora_path, rel_posix, st_meta, krea2_catalog_hit=(krea2_hit is not None)
+        )
+        if not matches_target_base_model(
+            detected_base, base_spec, rel_posix=rel_posix, filename=lora_path.name, raw_base_hint=raw_base_hint
+        ):
+            filtered_other_base_count += 1
             continue
 
         fp = compute_fast_fingerprint(lora_path)
@@ -729,10 +927,9 @@ def build_or_update_index(
             continue
         seen_fps.add(fp)
 
-        st_meta = _read_safetensors_meta(lora_path)
         triggers, display_name, civitai_url = _extract_triggers_and_display(lora_path, st_meta)
 
-        # Merge catalog linkage metadata when native metadata is generic/missing
+        # Merge Krea2 catalog linkage metadata ONLY when target base model is Krea 2
         if linked:
             if display_name == lora_path.stem and linked.get("display_name"):
                 display_name = linked["display_name"]
@@ -750,19 +947,20 @@ def build_or_update_index(
         slot = assign_slot(rel_posix, slot_rules, fallback_hint=linked_cat)
         family = extract_family_key(lora_path.name)
 
-        # Tier 1 -> Tier 2 -> Tier 3 -> Tier 4 preview resolution
+        # Tier 1 -> Tier 2 (Krea2 only) -> Tier 3 -> Tier 4 preview resolution
         old_item = old_by_fp.get(fp)
         preview_paths: List[str] = []
         preview_source = "none"
         tone_vec: Optional[List[float]] = None
 
-        # Fast reuse if previous valid preview & tone already cached
         if old_item is not None:
-            old_pp = [p for p in (old_item.get("preview_paths") or []) if p and (str(p).startswith("<") or Path(p).is_file())]
-            if old_pp and isinstance(old_item.get("tone_vec"), list) and len(old_item["tone_vec"]) >= 12:
-                preview_paths = old_pp
-                preview_source = str(old_item.get("preview_source") or "local")
-                tone_vec = old_item["tone_vec"]
+            old_src = str(old_item.get("preview_source") or "local")
+            if enable_krea2_cat or old_src != "catalog_link":
+                old_pp = [p for p in (old_item.get("preview_paths") or []) if p and (str(p).startswith("<") or Path(p).is_file())]
+                if old_pp and isinstance(old_item.get("tone_vec"), list) and len(old_item["tone_vec"]) >= 12:
+                    preview_paths = old_pp
+                    preview_source = old_src
+                    tone_vec = old_item["tone_vec"]
 
         if not preview_paths:
             # Tier 1: local same-folder preview image
@@ -771,7 +969,7 @@ def build_or_update_index(
                 preview_paths = local_pp
                 preview_source = "local"
                 tone_vec = [round(float(x), 4) for x in compute_tone_descriptor(imgs[0]).tolist()]
-            # Tier 2: sibling Krea2 catalog cover linkage
+            # Tier 2: sibling Krea2 catalog cover linkage (strictly Krea 2 only)
             elif linked and linked.get("preview_path") and Path(linked["preview_path"]).is_file():
                 try:
                     im = Image.open(linked["preview_path"]).convert("RGB")
@@ -809,6 +1007,8 @@ def build_or_update_index(
             "rel_posix": rel_posix,
             "filename": lora_path.name,
             "display_name": display_name,
+            "detected_base": detected_base,
+            "base_hint": raw_base_hint,
             "slot": slot,
             "family": family,
             "triggers": triggers,
@@ -833,8 +1033,10 @@ def build_or_update_index(
             pass
 
     meta_out = {
-        "schema_version": 2,
+        "schema_version": 3,
         "profile_name": profile_name,
+        "base_model": base_spec["id"],
+        "base_model_label": base_spec["display_name"],
         "lora_subfolder": effective_sub,
         "exclude_subfolders": exclude_subfolders,
         "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -855,11 +1057,16 @@ def build_or_update_index(
     )
 
     lines = [
-        f"【RefStyle 本地风格库扫描完成】档案：{profile_name}（耗时 {elapsed}s · 0 显存占用）{subfolder_fallback_note}",
+        f"【RefStyle 本地风格库扫描完成】底模：{base_spec['display_name']}｜档案：{profile_name}（耗时 {elapsed}s · 0 显存）{subfolder_fallback_note}",
         f"共收录：{len(new_items)} 款（新增 {added_count} / 复用 {reused_count} / 改名迁移 {moved_count} / 移除 {removed_count}）",
-        f"分类分布：{slot_summary or '无'}",
     ]
-    if catalog_info.get("linked"):
+    if filtered_other_base_count > 0:
+        lines.append(f"🛡️ 防串库保护：已自动跳过 {filtered_other_base_count} 款属于其他底模的 LoRA。")
+    if slot_summary:
+        lines.append(f"分类分布：{slot_summary}")
+    if base_spec["mode"] == "nai_prompt":
+        lines.append("✨ 当前为 NAI (NovelAI) 画师串模式，无需扫描本地 LoRA，上传参考图即可直接生成画师串与标签配方。")
+    elif catalog_info.get("linked"):
         if catalog_linked_count > 0:
             lines.append(
                 f"🔗 已自动联动图鉴插件（{catalog_info['plugin_name']}）：补全了 {catalog_linked_count} 款无封面 LoRA 的预览图与中文说明。"
@@ -875,11 +1082,14 @@ def build_or_update_index(
 
     return {
         "profile_name": profile_name,
+        "base_model": base_spec["id"],
+        "base_model_label": base_spec["display_name"],
         "total": len(new_items),
         "added": added_count,
         "reused": reused_count,
         "moved": moved_count,
         "removed": removed_count,
+        "filtered_other_base": filtered_other_base_count,
         "catalog_linked": catalog_linked_count,
         "bare_no_preview": bare_no_preview_count,
         "slot_counts": slot_counts,
@@ -915,12 +1125,34 @@ def prepare_local_catalog(
     profile_name: str = "default_style",
     slot_exclusive: bool = True,
     exclude_loras: str = "",
+    base_model: str = "krea2",
+    custom_base_model: str = "",
 ) -> Dict[str, Any]:
     """
     Prepare the complete local style LoRA catalog (`L01..LN`) plus a stratified,
     palette-ranked Top-16 preview candidate list for the online VLM visual review.
     Zero local vision model weights, zero GPU VRAM.
     """
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    if base_spec["mode"] == "nai_prompt":
+        return {
+            "profile_name": profile_name,
+            "base_model": base_spec["id"],
+            "base_model_label": base_spec["display_name"],
+            "base_model_mode": "nai_prompt",
+            "slot_exclusive": False,
+            "metadata_hit": False,
+            "local_coverage": 100,
+            "needs_fallback": False,
+            "matches": [],
+            "top_candidates": [],
+            "catalog_items": [],
+            "style_analysis": {},
+            "nai_recipe": None,
+            "trigger_prompt": "",
+            "report": f"当前底模为 {base_spec['display_name']}（画师串模式），将直接输出 NAI 专属画师串与标签配方。",
+        }
+
     meta = load_index(profile_name)
     items: List[Dict[str, Any]] = meta.get("items") or []
     exclude_tokens = _parse_csv_list(exclude_loras)
@@ -932,6 +1164,14 @@ def prepare_local_catalog(
 
     for idx, it in enumerate(items):
         if _match_excluded(it, exclude_tokens):
+            continue
+        if not matches_target_base_model(
+            it.get("detected_base", "unknown"),
+            base_spec,
+            rel_posix=it.get("rel_posix", ""),
+            filename=it.get("filename", ""),
+            raw_base_hint=it.get("base_hint", ""),
+        ):
             continue
         t_raw = it.get("tone_vec") or []
         if len(t_raw) >= 12:
@@ -945,6 +1185,7 @@ def prepare_local_catalog(
             "rel_path": it["rel_path"],
             "filename": it["filename"],
             "display_name": it["display_name"],
+            "detected_base": it.get("detected_base", "unknown"),
             "slot": slot,
             "slot_label": config_manager.SLOT_LABELS_ZH.get(slot, slot),
             "family": it.get("family") or extract_family_key(it["filename"]),
@@ -1001,6 +1242,9 @@ def prepare_local_catalog(
 
     return {
         "profile_name": profile_name,
+        "base_model": base_spec["id"],
+        "base_model_label": base_spec["display_name"],
+        "base_model_mode": base_spec["mode"],
         "slot_exclusive": slot_exclusive,
         "metadata_hit": False,
         "local_coverage": 0,
@@ -1009,11 +1253,12 @@ def prepare_local_catalog(
         "top_candidates": top_candidates[:16],
         "catalog_items": catalog_items,
         "style_analysis": {},
+        "nai_recipe": None,
         "trigger_prompt": "",
         "report": (
-            f"本地档案「{profile_name}」暂无风格 LoRA，将直接使用在线视觉模型拆解画风并检索 C 站。"
+            f"本地档案「{profile_name}」暂无 {base_spec['display_name']} 风格 LoRA，将直接使用在线视觉模型拆解画风并提供在线检索推荐。"
             if not catalog_items
-            else f"已加载本地档案「{profile_name}」共 {len(catalog_items)} 款风格 LoRA，等待在线视觉审查。"
+            else f"已加载本地档案「{profile_name}」共 {len(catalog_items)} 款 {base_spec['display_name']} 风格 LoRA，等待在线视觉审查。"
         ),
     }
 

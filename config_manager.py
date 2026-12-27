@@ -24,13 +24,14 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.2.0"
 GITHUB_REPO_SLUG = "xih512750-cmd/ComfyUI-RefStyleLoRA"
 TEMPLATE_CONFIG_PATH = PLUGIN_DIR / "config.example.json"
 LEGACY_LOCAL_CONFIG_PATH = PLUGIN_DIR / "config.json"
@@ -39,6 +40,222 @@ _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R
 _BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
 
 SECRET_FIELD_NAMES = ("api_key", "civitai_api_key")
+
+# Canonical Multi-Base-Model Presets (v1.2.0)
+# Each preset controls:
+#   - mode: "lora" (local LoRA + online fallback) or "nai_prompt" (direct NAI artist string + Danbooru recipe)
+#   - civitai_base: exact Civitai `baseModels` filter ("All" when platform has few native tags)
+#   - default_prompt_mode: default Prompt Workbench format (`natural_en` / `moss_tags` / `nai_artist` / `danbooru_tags`)
+#   - enable_krea2_catalog: ONLY True for `krea2` (and optionally filename-matched in `all`) so other base models stay clean
+#   - extra_search_platforms: whether to surface HuggingFace + LiblibAI links alongside Civitai
+BASE_MODEL_PRESETS: List[Dict[str, Any]] = [
+    {
+        "id": "krea2",
+        "label": "Krea 2",
+        "display_name": "Krea 2",
+        "mode": "lora",
+        "civitai_base": "Krea 2",
+        "default_prompt_mode": "natural_en",
+        "enable_krea2_catalog": True,
+        "extra_search_platforms": False,
+        "aliases": ["krea 2", "krea2", "krea-2", "krea_2", "krea"],
+    },
+    {
+        "id": "moss",
+        "label": "MOSS-Image",
+        "display_name": "MOSS-Image",
+        "mode": "lora",
+        "civitai_base": "All",
+        "default_prompt_mode": "moss_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": True,
+        "aliases": ["moss-image", "moss_image", "mossimage", "moss", "openmoss"],
+    },
+    {
+        "id": "nai",
+        "label": "NAI (NovelAI V4/V4.5 · 画师串)",
+        "display_name": "NAI (NovelAI V4/V4.5)",
+        "mode": "nai_prompt",
+        "civitai_base": "All",
+        "default_prompt_mode": "nai_artist",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["nai", "novelai", "nai v4", "nai v4.5", "novelai v4", "novelai v4.5", "nai (novelai v4/v4.5)"],
+    },
+    {
+        "id": "illustrious",
+        "label": "Illustrious (IL)",
+        "display_name": "Illustrious",
+        "mode": "lora",
+        "civitai_base": "Illustrious",
+        "default_prompt_mode": "danbooru_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["illustrious", "ilxl", "illustrious-xl", "illustrious (il)"],
+    },
+    {
+        "id": "noobai",
+        "label": "NoobAI",
+        "display_name": "NoobAI",
+        "mode": "lora",
+        "civitai_base": "NoobAI",
+        "default_prompt_mode": "danbooru_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["noobai", "noob-ai", "noob_ai", "noobxl", "noob"],
+    },
+    {
+        "id": "pony",
+        "label": "Pony",
+        "display_name": "Pony",
+        "mode": "lora",
+        "civitai_base": "Pony",
+        "default_prompt_mode": "danbooru_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["pony", "pony diffusion", "pdxl"],
+    },
+    {
+        "id": "flux",
+        "label": "Flux.1 D",
+        "display_name": "Flux.1 D",
+        "mode": "lora",
+        "civitai_base": "Flux.1 D",
+        "default_prompt_mode": "natural_en",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["flux.1 d", "flux.1", "flux1", "flux", "flux.1 dev", "flux-dev", "flux.1 s"],
+    },
+    {
+        "id": "sdxl",
+        "label": "SDXL 1.0",
+        "display_name": "SDXL 1.0",
+        "mode": "lora",
+        "civitai_base": "SDXL 1.0",
+        "default_prompt_mode": "danbooru_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["sdxl 1.0", "sdxl", "sd_xl", "sd-xl"],
+    },
+    {
+        "id": "zimage",
+        "label": "Z-Image / Qwen",
+        "display_name": "Z-Image / Qwen",
+        "mode": "lora",
+        "civitai_base": "All",
+        "default_prompt_mode": "natural_en",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": True,
+        "aliases": ["z-image / qwen", "z-image", "z_image", "zimage", "qwen", "qwen-image", "qwen_image"],
+    },
+    {
+        "id": "sd15",
+        "label": "SD 1.5",
+        "display_name": "SD 1.5",
+        "mode": "lora",
+        "civitai_base": "SD 1.5",
+        "default_prompt_mode": "danbooru_tags",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["sd 1.5", "sd1.5", "sd15", "sd_1.5", "sd-1.5"],
+    },
+    {
+        "id": "all",
+        "label": "All (全部底模)",
+        "display_name": "All",
+        "mode": "lora",
+        "civitai_base": "All",
+        "default_prompt_mode": "natural_en",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": False,
+        "aliases": ["all", "全部", "全部底模", "all (全部底模)"],
+    },
+    {
+        "id": "custom",
+        "label": "自定义底模...",
+        "display_name": "Custom",
+        "mode": "lora",
+        "civitai_base": "All",
+        "default_prompt_mode": "natural_en",
+        "enable_krea2_catalog": False,
+        "extra_search_platforms": True,
+        "aliases": ["custom", "自定义", "自定义底模"],
+    },
+]
+
+_PRESET_BY_ID: Dict[str, Dict[str, Any]] = {p["id"]: p for p in BASE_MODEL_PRESETS}
+_PRESET_ALIAS_MAP: Dict[str, str] = {}
+for _p in BASE_MODEL_PRESETS:
+    _PRESET_ALIAS_MAP[_p["id"].lower()] = _p["id"]
+    _PRESET_ALIAS_MAP[_p["display_name"].lower()] = _p["id"]
+    _PRESET_ALIAS_MAP[_p["label"].lower()] = _p["id"]
+    for _al in _p.get("aliases") or []:
+        _PRESET_ALIAS_MAP[_al.lower()] = _p["id"]
+
+# Node dropdown choices: preserves all v1.0/v1.1 exact strings so saved ComfyUI workflows stay 100% compatible
+BASE_MODEL_NODE_CHOICES: List[str] = [
+    "Krea 2",
+    "MOSS-Image",
+    "NAI (NovelAI V4/V4.5)",
+    "Illustrious",
+    "NoobAI",
+    "Pony",
+    "Flux.1 D",
+    "SDXL 1.0",
+    "Z-Image / Qwen",
+    "SD 1.5",
+    "All",
+]
+
+
+def resolve_base_model_spec(base_model: str = "krea2", custom_name: str = "") -> Dict[str, Any]:
+    """
+    Resolve a base model ID, friendly label, legacy Civitai string, or custom model name
+    into a normalized specification dict.
+    """
+    raw = str(base_model or "").strip()
+    custom_clean = str(custom_name or "").strip()
+
+    if not raw:
+        return copy.deepcopy(_PRESET_BY_ID["krea2"])
+
+    low = raw.lower()
+    matched_id = _PRESET_ALIAS_MAP.get(low)
+    if matched_id is None:
+        # Unknown string passed directly (e.g. "HiDream", "Chroma", "Lumina 2") -> treat as custom
+        matched_id = "custom"
+        if not custom_clean:
+            custom_clean = raw
+
+    spec = copy.deepcopy(_PRESET_BY_ID[matched_id])
+    if matched_id == "custom":
+        cname = custom_clean or "Custom"
+        spec["display_name"] = cname
+        spec["custom_name"] = cname
+        spec["civitai_base"] = cname if cname.lower() not in ("custom", "all", "") else "All"
+        spec["extra_search_platforms"] = True
+    else:
+        spec["custom_name"] = ""
+    return spec
+
+
+def default_profile_for_base_model(
+    base_model: str = "krea2",
+    custom_name: str = "",
+    configured_default_profile: str = "default_style",
+) -> str:
+    """
+    Keep Krea 2 / All seamlessly mapped to the user's configured default profile,
+    while isolating other base models into clean dedicated profile caches (`style_<base_id>`).
+    """
+    spec = resolve_base_model_spec(base_model, custom_name)
+    bid = spec["id"]
+    if bid in ("krea2", "all"):
+        return (configured_default_profile or "default_style").strip() or "default_style"
+    if bid == "custom":
+        slug = re.sub(r"[^\w\u4e00-\u9fff\-]+", "_", spec["display_name"].lower()).strip("_") or "custom"
+        return f"style_custom_{slug[:28]}"
+    return f"style_{bid}"
 
 DEFAULT_SLOT_RULES: Dict[str, List[str]] = {
     "base_medium": [
@@ -283,6 +500,8 @@ def save_user_config_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
         "active_provider",
         "thinking_mode",
         "allow_soft_nsfw_search",
+        "default_base_model",
+        "default_custom_base_model",
         "default_profile",
         "default_lora_subfolder",
         "default_exclude_subfolders",

@@ -9,6 +9,24 @@
 
 ---
 
+## v1.2.0（2026-12-27）— 多底模自选体系 · NAI 画师串直出 · MOSS 适配 · 跨底模防串库
+
+### 🎯 新增：多底模自选体系（预设全覆盖 + 自定义底模）
+- **单行极简底模选择器**：侧边栏参考图下方新增一行「🎯 目标底模」下拉框，覆盖 **`Krea 2`、`MOSS-Image`、`NAI (NovelAI V4/V4.5 · 画师串)`、`Illustrious (IL)`、`NoobAI`、`Pony`、`Flux.1 D`、`SDXL 1.0`、`Z-Image / Qwen`、`SD 1.5`、`All (全部底模)`** 以及 **「自定义底模（展开手填名称，如 HiDream / Chroma / Lumina 2）」**，并自动记忆用户偏好。
+- **双栖工作流节点同步支持**：`RefStyleLoRAIndexer` 新增可选 `base_model` / `custom_base_model` 输入，`RefStyleLoRAMatcher` 底模列表同步扩充并 100% 向下兼容已有工作流。
+
+### 🛡️ 本地 LoRA 按底模精准防串库 + 图鉴作用域严格隔离
+- **四源底模自动识别**：扫库与角色匹配时综合读取 sidecar（`.rgthree-info.json` / `.civitai.info` / `.info`）的 `baseModel`、`.safetensors` 头部架构字段（`ss_base_model_version` / `modelspec.architecture` / `ss_network_module` / `base_model` 等，且智能排除 `ss_vae_name` 防误判）、路径/文件名关键词与图鉴清单，自动拦截不属于当前所选底模的 LoRA，避免跨底模错挂。
+- **独立底模档案隔离**：不同底模自动隔离为独立 JSON 索引缓存（`Krea 2` 保持默认档案无缝升级，其他底模自动归档为 `style_<base_id>`）。
+- **图鉴联动严格限定 `Krea 2`**：`ComfyUI-Krea2-LoRA-Catalog` 的 48 款高清封面与中文说明仅在选中 `Krea 2` 时生效，绝不污染 `MOSS-Image`、`Illustrious`、`Flux`、`SDXL` 或自定义底模。
+
+### ✨ 分底模专属输出模式与提示词工坊自动联动
+- **`NAI (NovelAI V4/V4.5)` 专属画师串模式**：无需任何本地 LoRA，上传参考图即可直接输出 **NAI V4/V4.5 画师串（`artist:` / `num::...::` / `{}` 权重语法 + 每位画师分工拆解）+ 风格/光影 Danbooru 标签 + 自适应负面词建议（Undesired Content）+ 角色原生 Danbooru 标签**，支持一键复制或一键送入提示词工坊。
+- **`MOSS-Image` 专属适配**：提示词工坊新增 **`MOSS 官方结构标签`（`Quality -> Score -> Meta -> Year -> Character -> Series -> @artist -> General`）** 格式；在线兜底除 C 站外自动附带 **HuggingFace / LiblibAI** 多平台直搜按钮；空库时照常输出完整六维视觉拆解。
+- **提示词工坊格式随底模智能切换**：切 `Krea 2` / `Flux.1 D` / `Z-Image` 默认自然英文，切 `MOSS-Image` 默认 MOSS 结构标签，切 `NAI` 默认 NAI 画师串+标签，切 `Illustrious` / `NoobAI` / `Pony` / `SDXL` / `SD 1.5` 默认 Danbooru 标签（仍可随时手动切换）。
+
+---
+
 ## v1.1.0（2026-12-27）— 极简在线版 · 0 权重 / 0 显存 · 自动联动兜底 · 自动更新检测
 
 ### 🚀 架构瘦身与性能升级

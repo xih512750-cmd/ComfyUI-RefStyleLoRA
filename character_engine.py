@@ -321,11 +321,20 @@ def _extract_appearance_cue(lora_path: Path, max_len: int = 380) -> str:
     return merged
 
 
-def scan_local_character_loras(character_subfolders: str = "") -> List[Dict[str, Any]]:
+def scan_local_character_loras(
+    character_subfolders: str = "",
+    base_model: str = "all",
+    custom_base_model: str = "",
+) -> List[Dict[str, Any]]:
     """
     Scan local character LoRAs in `models/loras/` without requiring preview images.
-    Matches any folder segment containing character hints (e.g. `01_角色`, `character`, `鸣潮`).
+    Matches any folder segment containing character hints (e.g. `01_角色`, `character`, `鸣潮`),
+    and respects the selected target base model to prevent cross-base character mounting.
     """
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    if base_spec.get("mode") == "nai_prompt":
+        return []
+
     cfg = config_manager.load_raw_config()
     if not character_subfolders:
         character_subfolders = str(cfg.get("default_character_subfolders") or "")
@@ -351,6 +360,11 @@ def scan_local_character_loras(character_subfolders: str = "") -> List[Dict[str,
 
             rel_os = os.path.relpath(str(p), str(root))
             st_meta = style_engine._read_safetensors_meta(p)
+            det_base, raw_base_hint = style_engine.detect_lora_base_model(p, rel_posix, st_meta)
+            if not style_engine.matches_target_base_model(
+                det_base, base_spec, rel_posix=rel_posix, filename=p.name, raw_base_hint=raw_base_hint
+            ):
+                continue
             triggers, display_name, civitai_url = style_engine._extract_triggers_and_display(p, st_meta)
             appearance_cue = _extract_appearance_cue(p)
             _, prev_paths = style_engine._discover_preview_images(p, st_meta)
@@ -365,6 +379,7 @@ def scan_local_character_loras(character_subfolders: str = "") -> List[Dict[str,
                 "filename": p.name,
                 "stem": p.stem,
                 "display_name": display_name,
+                "detected_base": det_base,
                 "folder_tag": folder_tag,
                 "triggers": triggers,
                 "appearance_cue": appearance_cue,
@@ -706,6 +721,14 @@ def _search_civitai_character_loras(
     }
 
 
+def _build_danbooru_character_tag(name_en: str, fran_en: str) -> str:
+    n = re.sub(r"\s+", " ", (name_en or "").strip()).lower()
+    f = re.sub(r"\s+", " ", (fran_en or "").strip()).lower()
+    if n and f:
+        return f"{n} ({f})"
+    return n
+
+
 def _finalize_character_entry(
     name_zh: str,
     name_en: str,
@@ -719,6 +742,10 @@ def _finalize_character_entry(
     matched_local: Optional[Dict[str, Any]],
     civitai_base_model: str,
 ) -> Dict[str, Any]:
+    base_spec = config_manager.resolve_base_model_spec(civitai_base_model)
+    civ_base = str(base_spec.get("civitai_base") or "All")
+    base_disp = str(base_spec.get("display_name") or civ_base)
+
     if not q_list:
         if name_en and fran_en:
             q_list.append(f"{name_en} {fran_en}")
@@ -733,29 +760,42 @@ def _finalize_character_entry(
         "civitai_search": f"https://civitai.com/search/models?query={urllib.parse.quote(civ_q)}",
         "liblib_search": f"https://www.liblib.art/search?keyword={urllib.parse.quote(lib_q)}",
     }
+    if base_spec.get("extra_search_platforms"):
+        hf_q = f"{base_disp} {civ_q} lora".strip()
+        search_links["huggingface_search"] = f"https://huggingface.co/models?search={urllib.parse.quote(hf_q)}"
 
+    nai_tag = _build_danbooru_character_tag(name_en, fran_en)
     civitai_downloads: List[Dict[str, Any]] = []
     civ_note = ""
-    if matched_local is not None:
+
+    if base_spec.get("mode") == "nai_prompt":
+        status = "nai_tag"
+        civ_note = (
+            f"NAI 原生支持角色 Danbooru 标签（无需挂载本地 LoRA）：{nai_tag}"
+            if nai_tag
+            else "NAI 模式无需本地角色 LoRA，请直接在提示词中描述该角色外貌与作品名。"
+        )
+    elif matched_local is not None:
         matched_local["strength_model"] = rec_w
         matched_local["strength_clip"] = rec_w
         status = "found_local"
     else:
         status = "missing_local"
-        civ_search = _search_civitai_character_loras(q_list, base_model=civitai_base_model, top_k=3)
+        civ_search = _search_civitai_character_loras(q_list, base_model=civ_base, top_k=3)
         civitai_downloads = civ_search["results"]
         if civ_search["fallback_to_all"] and civitai_downloads:
-            civ_note = f"C 站暂无 {civitai_base_model} 底模版本，以下为全底模热门下载（可点下方 Liblib 搜中文区最新模型）："
+            civ_note = f"C 站暂无 {base_disp} 底模版本，以下为全底模热门下载（可点下方平台直搜最新模型）："
         elif civitai_downloads:
             civ_note = f"C 站检索到 {len(civitai_downloads)} 个 {civ_search['base_model_used']} 下载源："
         else:
-            civ_note = "C 站暂未直接搜到该角色 LoRA，请点下方链接直达 C 站 / Liblib 搜索下载："
+            civ_note = f"C 站暂未直接搜到该角色的 {base_disp} LoRA，请点下方链接直达搜索："
 
     return {
         "name_zh": name_zh,
         "name_en": name_en,
         "franchise_zh": fran_zh,
         "franchise_en": fran_en,
+        "nai_tag": nai_tag,
         "confidence": conf,
         "reason": reason,
         "status": status,
@@ -777,13 +817,17 @@ def identify_and_match_characters(
     Two-stage unbiased character & group identification + zero-bias visual-fact cross-check:
       1) Pure blind VLM vision ID (ZERO local LoRA list in vision prompt! Counts all characters,
          detects groups/factions, and records objective per-character appearance facts).
-      2) Local matching (group-first + individual deduplication via deterministic & text-only LLM).
+      2) Local matching (group-first + individual deduplication via deterministic & text-only LLM,
+         strictly filtered to the selected target base model).
       1.5) If Stage 1 had NO local hit AND was uncertain / multi-character / alternate-skin,
          runs pure-text objective visual-fact verification against local metadata with strict
          anti-forcing rejection rules.
     """
     t0 = time.perf_counter()
-    local_chars = scan_local_character_loras(character_subfolders=character_subfolders)
+    local_chars = scan_local_character_loras(
+        character_subfolders=character_subfolders,
+        base_model=civitai_base_model,
+    )
 
     try:
         cfg = config_manager.load_raw_config()
@@ -1055,7 +1099,10 @@ def lookup_character_by_name(
     if not q:
         return {"ok": False, "has_known_character": False, "characters": [], "report": "请输入要查找的角色名称。"}
 
-    local_chars = scan_local_character_loras(character_subfolders=character_subfolders)
+    local_chars = scan_local_character_loras(
+        character_subfolders=character_subfolders,
+        base_model=civitai_base_model,
+    )
     name_zh = q if re.search(r"[\u4e00-\u9fff]", q) else ""
     name_en = "" if name_zh else q
     aliases = [q]

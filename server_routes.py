@@ -215,6 +215,9 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
     out: Dict[str, Any] = {
         "ok": True,
         "profile_name": res.get("profile_name", ""),
+        "base_model": res.get("base_model", "krea2"),
+        "base_model_label": res.get("base_model_label", "Krea 2"),
+        "base_model_mode": res.get("base_model_mode", "lora"),
         "slot_exclusive": bool(res.get("slot_exclusive", True)),
         "metadata_hit": bool(res.get("metadata_hit", False)),
         "local_coverage": int(res.get("local_coverage", 0)),
@@ -223,6 +226,7 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
         "vlm_error": str(res.get("vlm_error") or ""),
         "trigger_prompt": res.get("trigger_prompt", ""),
         "style_analysis": res.get("style_analysis") or {},
+        "nai_recipe": res.get("nai_recipe"),
         "report": res.get("report", ""),
         "matches": [],
         "top_candidates": [],
@@ -264,7 +268,10 @@ async def handle_status(request: web.Request) -> web.Response:
                 "catalog_linkage": style_engine.get_catalog_linkage_status(),
                 "profiles": style_engine.list_profiles(),
                 "base_models": civitai_fallback.CIVITAI_BASE_MODELS,
+                "base_model_presets": config_manager.BASE_MODEL_PRESETS,
                 "defaults": {
+                    "base_model": cfg_safe.get("default_base_model", "krea2"),
+                    "custom_base_model": cfg_safe.get("default_custom_base_model", ""),
                     "profile_name": cfg_safe.get("default_profile", "default_style"),
                     "lora_subfolder": cfg_safe.get("default_lora_subfolder", ""),
                     "exclude_subfolders": cfg_safe.get("default_exclude_subfolders", ""),
@@ -332,7 +339,13 @@ async def handle_index(request: web.Request) -> web.Response:
         body = {}
 
     cfg = config_manager.load_raw_config()
-    profile_name = str(body.get("profile_name") or cfg.get("default_profile") or "default_style").strip()
+    base_model = str(body.get("base_model") or cfg.get("default_base_model") or "krea2").strip()
+    custom_base_model = str(body.get("custom_base_model") or cfg.get("default_custom_base_model") or "").strip()
+    configured_def_prof = str(cfg.get("default_profile") or "default_style").strip()
+    explicit_profile = str(body.get("profile_name") or "").strip()
+    profile_name = explicit_profile or config_manager.default_profile_for_base_model(
+        base_model, custom_base_model, configured_def_prof
+    )
     lora_subfolder = str(body.get("lora_subfolder") if "lora_subfolder" in body else cfg.get("default_lora_subfolder") or "").strip()
     exclude_subfolders = str(body.get("exclude_subfolders") if "exclude_subfolders" in body else cfg.get("default_exclude_subfolders") or "").strip()
     force_rebuild = bool(body.get("force_rebuild", False))
@@ -346,6 +359,8 @@ async def handle_index(request: web.Request) -> web.Response:
             exclude_subfolders=exclude_subfolders,
             force_rebuild=force_rebuild,
             fetch_remote_thumbs=fetch_remote_thumbs,
+            base_model=base_model,
+            custom_base_model=custom_base_model,
         )
         res["ok"] = True
         res["profiles"] = style_engine.list_profiles()
@@ -374,7 +389,23 @@ async def handle_match(request: web.Request) -> web.Response:
         return _json_err(f"参考图解码失败：{e}")
 
     cfg_default = config_manager.load_raw_config()
-    profile_name = str(body.get("profile_name") or cfg_default.get("default_profile") or "default_style").strip()
+    base_model = str(
+        body.get("base_model")
+        or body.get("civitai_base_model")
+        or cfg_default.get("default_base_model")
+        or "krea2"
+    ).strip()
+    custom_base_model = str(
+        body.get("custom_base_model")
+        or cfg_default.get("default_custom_base_model")
+        or ""
+    ).strip()
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    configured_def_prof = str(cfg_default.get("default_profile") or "default_style").strip()
+    explicit_profile = str(body.get("profile_name") or "").strip()
+    profile_name = explicit_profile or config_manager.default_profile_for_base_model(
+        base_model, custom_base_model, configured_def_prof
+    )
     max_loras = int(body.get("max_loras", 8))
     max_single_weight = float(body.get("max_single_weight", 1.00))
     max_total_weight = float(body.get("max_total_weight", 3.50))
@@ -383,7 +414,8 @@ async def handle_match(request: web.Request) -> web.Response:
     slot_exclusive = bool(body.get("slot_exclusive", True))
     weight_scale = float(body.get("weight_scale", 1.0))
     exclude_loras = str(body.get("exclude_loras") or "")
-    civitai_base_model = str(body.get("civitai_base_model") or "Krea 2").strip()
+    civitai_base_model = str(base_spec.get("display_name") or base_spec.get("civitai_base") or "Krea 2").strip()
+    char_base_arg = base_spec["id"] if base_spec["id"] != "custom" else base_spec["display_name"]
     provider_override = str(body.get("provider_override") or "").strip() or None
     manual_query = str(body.get("manual_query") or "").strip()
     read_png_metadata = bool(body.get("read_png_metadata", False))
@@ -393,21 +425,35 @@ async def handle_match(request: web.Request) -> web.Response:
         tracker = civitai_fallback.TokenUsageTracker()
         tok = civitai_fallback.set_current_token_tracker(tracker)
         try:
-            # Fast incremental auto-scan on first use (pure JSON, <0.1s, 0 VRAM)
-            json_p = style_engine.get_profile_cache_path(profile_name)
-            if not json_p.is_file():
-                cfg = config_manager.load_raw_config()
-                style_engine.build_or_update_index(
-                    profile_name=profile_name,
-                    lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
-                    exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
-                    force_rebuild=False,
-                )
+            # Fast incremental auto-scan on first use or base-model switch (pure JSON, <0.2s, 0 VRAM)
+            if base_spec.get("mode") != "nai_prompt":
+                json_p = style_engine.get_profile_cache_path(profile_name)
+                need_scan = not json_p.is_file()
+                if not need_scan:
+                    cached_meta = style_engine.load_index(profile_name)
+                    if (
+                        int(cached_meta.get("schema_version") or 0) < 3
+                        or str(cached_meta.get("base_model") or "") != base_spec["id"]
+                    ):
+                        need_scan = True
+                if need_scan:
+                    cfg = config_manager.load_raw_config()
+                    style_engine.build_or_update_index(
+                        profile_name=profile_name,
+                        lora_subfolder=str(cfg.get("default_lora_subfolder") or ""),
+                        exclude_subfolders=str(cfg.get("default_exclude_subfolders") or ""),
+                        force_rebuild=False,
+                        base_model=base_model,
+                        custom_base_model=custom_base_model,
+                    )
 
             # Optional exact ComfyUI PNG metadata fast-path
-            if read_png_metadata:
+            if read_png_metadata and base_spec.get("mode") != "nai_prompt":
                 meta_res = style_engine.extract_comfyui_png_loras(raw_bytes, profile_name=profile_name)
                 if meta_res is not None:
+                    meta_res["base_model"] = base_spec["id"]
+                    meta_res["base_model_label"] = base_spec["display_name"]
+                    meta_res["base_model_mode"] = base_spec["mode"]
                     payload = _serialize_match_for_ui(meta_res)
                     payload["civitai"] = {
                         "ok": True,
@@ -418,7 +464,7 @@ async def handle_match(request: web.Request) -> web.Response:
                     if enable_character_match:
                         payload["character_match"] = character_engine.identify_and_match_characters(
                             ref_im,
-                            civitai_base_model=civitai_base_model,
+                            civitai_base_model=char_base_arg,
                             provider_override=provider_override,
                         )
                     payload["token_usage"] = tracker.snapshot()
@@ -429,11 +475,13 @@ async def handle_match(request: web.Request) -> web.Response:
                 profile_name=profile_name,
                 slot_exclusive=slot_exclusive,
                 exclude_loras=exclude_loras,
+                base_model=base_model,
+                custom_base_model=custom_base_model,
             )
 
             char_res: Optional[Dict[str, Any]] = None
             if enable_character_match and not manual_query:
-                # Run online 6-dim style review + character ID concurrently sharing one TokenUsageTracker
+                # Run online 6-dim style review (or NAI recipe) + character ID concurrently sharing one TokenUsageTracker
                 ctx_style = contextvars.copy_context()
                 ctx_char = contextvars.copy_context()
                 with ThreadPoolExecutor(max_workers=2) as pool:
@@ -452,12 +500,14 @@ async def handle_match(request: web.Request) -> web.Response:
                         weight_scale=weight_scale,
                         provider_override=provider_override,
                         manual_query=manual_query,
+                        base_model=base_model,
+                        custom_base_model=custom_base_model,
                     )
                     f_char = pool.submit(
                         ctx_char.run,
                         character_engine.identify_and_match_characters,
                         ref_im,
-                        civitai_base_model=civitai_base_model,
+                        civitai_base_model=char_base_arg,
                         provider_override=provider_override,
                     )
                     local_res, civitai_res = f_style.result()
@@ -476,6 +526,8 @@ async def handle_match(request: web.Request) -> web.Response:
                     weight_scale=weight_scale,
                     provider_override=provider_override,
                     manual_query=manual_query,
+                    base_model=base_model,
+                    custom_base_model=custom_base_model,
                 )
 
             payload = _serialize_match_for_ui(local_res)
@@ -516,6 +568,8 @@ async def handle_prompt_reverse(request: web.Request) -> web.Response:
     reverse_scope = str(body.get("reverse_scope") or "full").strip()
     triggers = str(body.get("triggers") or "").strip()
     extra_instruction = str(body.get("extra_instruction") or "").strip()
+    base_model = str(body.get("base_model") or "").strip()
+    custom_base_model = str(body.get("custom_base_model") or "").strip()
     provider_override = str(body.get("provider_override") or "").strip() or None
 
     def _run_rev() -> Dict[str, Any]:
@@ -529,6 +583,8 @@ async def handle_prompt_reverse(request: web.Request) -> web.Response:
                 triggers=triggers,
                 extra_instruction=extra_instruction,
                 provider_override=provider_override,
+                base_model=base_model,
+                custom_base_model=custom_base_model,
             )
             r["token_usage"] = tracker.snapshot()
             return r
@@ -552,6 +608,8 @@ async def handle_prompt_optimize(request: web.Request) -> web.Response:
     style_mode = str(body.get("style_mode") or "natural_en").strip()
     triggers = str(body.get("triggers") or "").strip()
     user_instruction = str(body.get("user_instruction") or "").strip()
+    base_model = str(body.get("base_model") or "").strip()
+    custom_base_model = str(body.get("custom_base_model") or "").strip()
     provider_override = str(body.get("provider_override") or "").strip() or None
 
     ref_im: Optional[Image.Image] = None
@@ -576,6 +634,8 @@ async def handle_prompt_optimize(request: web.Request) -> web.Response:
                 triggers=triggers,
                 user_instruction=user_instruction,
                 provider_override=provider_override,
+                base_model=base_model,
+                custom_base_model=custom_base_model,
             )
             r["token_usage"] = tracker.snapshot()
             return r
@@ -597,7 +657,10 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
     query = str(body.get("query") or "").strip()
     if not query:
         return _json_err("请输入角色名（如：妄想天使、知更鸟、守岸人）。")
-    civitai_base_model = str(body.get("civitai_base_model") or "Krea 2").strip()
+    base_model = str(body.get("base_model") or body.get("civitai_base_model") or "Krea 2").strip()
+    custom_base_model = str(body.get("custom_base_model") or "").strip()
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    char_base_arg = base_spec["id"] if base_spec["id"] != "custom" else base_spec["display_name"]
     provider_override = str(body.get("provider_override") or "").strip() or None
 
     def _run_char() -> Dict[str, Any]:
@@ -606,7 +669,7 @@ async def handle_character_lookup(request: web.Request) -> web.Response:
         try:
             r = character_engine.lookup_character_by_name(
                 query,
-                civitai_base_model=civitai_base_model,
+                civitai_base_model=char_base_arg,
                 provider_override=provider_override,
             )
             r["token_usage"] = tracker.snapshot()

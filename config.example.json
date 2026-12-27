@@ -5,6 +5,8 @@
   "http_proxy": "",
   "civitai_api_key": "",
   "allow_soft_nsfw_search": true,
+  "default_base_model": "krea2",
+  "default_custom_base_model": "",
   "default_profile": "default_style",
   "default_lora_subfolder": "",
   "default_exclude_subfolders": "01_角色, 08_功能与工具, _preview_images, character, characters, 角色, pose, slider, tool, tools, 鸣潮, 绝区零, 原神, 星铁, 崩铁, 碧蓝档案, 明日方舟, fgo, nikke",

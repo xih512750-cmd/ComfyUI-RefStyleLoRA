@@ -38,15 +38,28 @@ _BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
 _FORMAT_GUIDES = {
     "natural_en": (
         "Output ONE cohesive, vivid natural-language English prompt optimized for modern diffusion models "
-        "(Krea 2 / Flux / Qwen-VL text encoder). Describe subject, expression/pose, clothing materials, "
-        "camera angle/composition, lighting/shadows, color palette, and rendering brushwork smoothly in natural prose."
+        "(Krea 2 / Flux / Qwen / Z-Image / MOSS-Image Qwen text encoder). Describe subject, expression/pose, "
+        "clothing materials, camera angle/composition, lighting/shadows, color palette, and rendering brushwork smoothly in natural prose."
     ),
     "natural_zh": (
-        "输出一段连贯、画面感极强的中文自然语言提示词（适配 Krea 2 Qwen3-VL 等支持中文的底模，也便于直接阅读修改）。"
+        "输出一段连贯、画面感极强的中文自然语言提示词（适配 Krea 2 / Qwen / MOSS-Image 等支持中文的底模，也便于直接阅读修改）。"
         "依次自然融合主体动作神态、服装材质、镜头构图、环境场景、光影阴影、色彩氛围与画风笔触。"
     ),
+    "moss_tags": (
+        "Output a structured prompt tailored for OpenMOSS MOSS-Image (5B DiT + Qwen text encoder) following the official "
+        "tag order: Quality -> Score -> Meta -> Year -> Character -> Series -> @artist -> General visual tags "
+        "(e.g. `masterpiece, best quality, high aesthetic, newest, 1girl, character_name, series_name, @artist_style, ...`), "
+        "optionally ending with 1 concise natural-language lighting & composition sentence for Qwen encoder nuance. "
+        "Omit Character/Series when style-only scope is requested."
+    ),
+    "nai_artist": (
+        "Output a ready-to-paste NovelAI V4 / V4.5 (NAI) positive prompt using authentic NAI syntax: "
+        "start with artist blend tags (`artist:<name>` with subtle NAI weighting like `1.15::artist:xxx::` or `{artist:yyy}`), "
+        "followed by quality & aesthetics (`very aesthetic, masterpiece, no text`), then structured Danbooru tags for subject/character, "
+        "outfit, pose, background, lighting, color palette, and rendering style separated by `, `."
+    ),
     "danbooru_tags": (
-        "Output a clean comma-separated list of standard Danbooru/Booru English tags optimized for SDXL / Illustrious / Pony "
+        "Output a clean comma-separated list of standard Danbooru/Booru English tags optimized for SDXL / Illustrious / NoobAI / Pony "
         "(e.g. `masterpiece, best quality, 1girl, ...`). Group logically: quality -> subject/appearance -> pose/expression -> "
         "outfit -> background/composition -> lighting/color -> rendering style. Use lowercase tags separated by `, `."
     ),
@@ -80,11 +93,17 @@ def reverse_prompt_from_image(
     triggers: str = "",
     extra_instruction: str = "",
     provider_override: Optional[str] = None,
+    base_model: str = "",
+    custom_base_model: str = "",
 ) -> Dict[str, Any]:
     """Reverse-engineer a high-quality prompt from `reference_image`."""
     t0 = time.perf_counter()
-    fmt = style_mode if style_mode in _FORMAT_GUIDES else "natural_en"
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model) if base_model else None
+    fmt = style_mode if style_mode in _FORMAT_GUIDES else (
+        base_spec["default_prompt_mode"] if base_spec else "natural_en"
+    )
     fmt_rule = _FORMAT_GUIDES[fmt]
+    target_model_desc = base_spec["display_name"] if base_spec else "Krea 2 / Flux / MOSS / NAI / SDXL / Illustrious"
 
     if reverse_scope == "style_only":
         scope_rule = (
@@ -102,15 +121,15 @@ def reverse_prompt_from_image(
 
     trig_clean = (triggers or "").strip()
     trig_rule = (
-        f"\n- Naturally incorporate these active LoRA trigger words near the start (do not duplicate): {trig_clean}"
+        f"\n- Naturally incorporate these active style/LoRA/artist tags near the start (do not duplicate): {trig_clean}"
         if trig_clean
         else ""
     )
     extra_clean = (extra_instruction or "").strip()
     extra_rule = f"\n- Additional user requirement: {extra_clean}" if extra_clean else ""
 
-    prompt = f"""You are a master AI image prompt engineer for ComfyUI (Krea 2, Flux, SDXL, Illustrious).
-Carefully analyze the provided image and write a ready-to-use positive image generation prompt.
+    prompt = f"""You are a master AI image prompt engineer specializing in {target_model_desc}.
+Carefully analyze the provided image and write a ready-to-use positive image generation prompt tailored for {target_model_desc}.
 
 Rules:
 - {fmt_rule}
@@ -153,6 +172,8 @@ def optimize_prompt(
     triggers: str = "",
     user_instruction: str = "",
     provider_override: Optional[str] = None,
+    base_model: str = "",
+    custom_base_model: str = "",
 ) -> Dict[str, Any]:
     """
     Optimize, expand, style-fuse, translate, or condense a user's prompt draft right inside ComfyUI.
@@ -162,8 +183,12 @@ def optimize_prompt(
     if not draft:
         return {"ok": False, "prompt": "", "error": "请先在提示词框内输入草稿内容（或先点「反推」/「读取画布」）。"}
 
-    fmt = style_mode if style_mode in _FORMAT_GUIDES else "natural_en"
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model) if base_model else None
+    fmt = style_mode if style_mode in _FORMAT_GUIDES else (
+        base_spec["default_prompt_mode"] if base_spec else "natural_en"
+    )
     fmt_rule = _FORMAT_GUIDES[fmt]
+    target_model_desc = base_spec["display_name"] if base_spec else "Krea 2 / Flux / MOSS / NAI / SDXL / Illustrious"
     act = (action or "enhance").strip().lower()
 
     if act == "fuse_ref" and reference_image is None:
@@ -202,7 +227,7 @@ def optimize_prompt(
     inst_clean = (user_instruction or "").strip()
     inst_rule = f"\n- Specific user edit instruction (MUST follow): {inst_clean}" if inst_clean else ""
 
-    prompt = f"""You are an expert AI image prompt writer and editor for ComfyUI (Krea 2, Flux, SDXL, Illustrious).
+    prompt = f"""You are an expert AI image prompt writer and editor specializing in {target_model_desc}.
 
 {act_rule}
 

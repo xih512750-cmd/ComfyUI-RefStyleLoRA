@@ -28,12 +28,13 @@ from aiohttp import web
 from PIL import Image
 
 try:
-    from . import builtin_characters, character_engine, civitai_fallback, config_manager, prompt_engine, studio_engine, style_engine
+    from . import builtin_characters, character_engine, civitai_fallback, config_manager, gallery_engine, prompt_engine, studio_engine, style_engine
 except ImportError:
     import builtin_characters  # type: ignore
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
+    import gallery_engine  # type: ignore
     import prompt_engine  # type: ignore
     import studio_engine  # type: ignore
     import style_engine  # type: ignore
@@ -263,7 +264,9 @@ async def handle_status(request: web.Request) -> web.Response:
                     "civitai_1click_install",
                     "visual_diff_refine",
                     "multi_image_director",
+                    "style_gallery_modal",
                 ],
+                "gallery_counts": gallery_engine.get_gallery_counts(),
                 "provider_status": {
                     "active_provider": active_pid,
                     "label": active_p.get("label", active_pid),
@@ -936,6 +939,92 @@ async def handle_director_compose(request: web.Request) -> web.Response:
         return _json_err(str(e), status=500)
 
 
+async def handle_gallery_list(request: web.Request) -> web.Response:
+    try:
+        res = await asyncio.to_thread(gallery_engine.list_gallery_for_ui)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
+async def handle_gallery_thumb(request: web.Request) -> web.Response:
+    scope = str(request.match_info.get("scope") or "").strip()
+    filename = str(request.match_info.get("filename") or "").strip()
+    target = gallery_engine.resolve_gallery_thumb_path(scope, filename)
+    if target is None:
+        return web.Response(status=404, text="gallery thumb not found")
+    return web.FileResponse(
+        path=target,
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+async def handle_gallery_parse_preview(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+    img_b64 = str(body.get("image_b64") or "").strip()
+    if not img_b64:
+        return _json_err("请先拖入或选择一张图片。")
+    strip_char = bool(body.get("strip_character_loras", True))
+    try:
+        res = await asyncio.to_thread(gallery_engine.parse_uploaded_image_metadata, img_b64, strip_char)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(f"元数据解析失败：{e}", status=400)
+
+
+async def handle_gallery_add(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+    img_b64 = str(body.get("image_b64") or "").strip()
+    if not img_b64:
+        return _json_err("请先拖入或选择一张图片。")
+    try:
+        res = await asyncio.to_thread(
+            gallery_engine.add_user_gallery_card,
+            img_b64,
+            title=str(body.get("title") or ""),
+            category=str(body.get("category") or "电影光影与胶片"),
+            summary=str(body.get("summary") or ""),
+            tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
+            strip_character_loras=bool(body.get("strip_character_loras", True)),
+            custom_prompt=str(body.get("custom_prompt") or ""),
+            custom_loras=body.get("custom_loras") if isinstance(body.get("custom_loras"), list) else None,
+            base_model=str(body.get("base_model") or ""),
+        )
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(f"收藏到风格走廊失败：{e}", status=400)
+
+
+async def handle_gallery_delete_user(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    card_id = str(request.match_info.get("card_id") or "").strip()
+    try:
+        res = await asyncio.to_thread(gallery_engine.delete_user_gallery_card, card_id)
+        if not res.get("ok"):
+            return _json_err(res.get("error") or "删除失败", status=404)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
 async def handle_builtin_characters(request: web.Request) -> web.Response:
     try:
         data = builtin_characters.list_builtin_characters_for_ui()
@@ -987,6 +1076,11 @@ def register_routes() -> bool:
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)
         routes.post("/refstyle/character_lookup")(handle_character_lookup)
         routes.get("/refstyle/builtin_characters")(handle_builtin_characters)
+        routes.get("/refstyle/gallery/list")(handle_gallery_list)
+        routes.get("/refstyle/gallery/thumb/{scope}/{filename}")(handle_gallery_thumb)
+        routes.post("/refstyle/gallery/parse_preview")(handle_gallery_parse_preview)
+        routes.post("/refstyle/gallery/add")(handle_gallery_add)
+        routes.delete("/refstyle/gallery/user/{card_id}")(handle_gallery_delete_user)
         routes.get("/refstyle/check_update")(handle_check_update)
         routes.get("/refstyle/preview")(handle_preview)
         _ROUTES_REGISTERED = True

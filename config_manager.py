@@ -31,7 +31,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 PLUGIN_DIR = Path(__file__).resolve().parent
-PLUGIN_VERSION = "1.7.4"
+PLUGIN_VERSION = "1.8.1"
 GITHUB_REPO_SLUG = "xih512750-cmd/ComfyUI-RefStyleLoRA"
 TEMPLATE_CONFIG_PATH = PLUGIN_DIR / "config.example.json"
 LEGACY_LOCAL_CONFIG_PATH = PLUGIN_DIR / "config.json"
@@ -329,6 +329,34 @@ def get_lora_notes_dir() -> Path:
     return d
 
 
+def get_analysis_cache_dir() -> Path:
+    """External per-image analysis LRU cache directory (outside plugin git repo)."""
+    d = get_comfy_user_config_dir() / "analysis_cache"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_external_library_dir() -> Path:
+    """External user JSON/CSV character & outfit library bridge directory (outside plugin repo)."""
+    d = get_comfy_user_config_dir() / "external_libraries"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_benchmarks_dir() -> Path:
+    """External standardized same-prompt/same-seed LoRA benchmark covers directory."""
+    d = get_comfy_user_config_dir() / "benchmarks"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def get_recipe_memory_dir() -> Path:
+    """External Few-Shot ground-truth recipe memory directory."""
+    d = get_comfy_user_config_dir() / "recipe_memory"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_index_cache_dir() -> Path:
     cache_dir = PLUGIN_DIR / "index_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -392,8 +420,28 @@ def _load_template() -> Dict[str, Any]:
     tpl = _read_json_safe(TEMPLATE_CONFIG_PATH)
     if "slot_rules" not in tpl:
         tpl["slot_rules"] = copy.deepcopy(DEFAULT_SLOT_RULES)
-    if "providers" not in tpl:
-        tpl["providers"] = {}
+    providers = tpl.setdefault("providers", {})
+    # Ensure local zero-cost vision presets are always available even for upgraded legacy configs
+    providers.setdefault(
+        "ollama",
+        {
+            "label": "本机 Ollama (Qwen3-VL 等本地视觉模型 · 免Key/0费用)",
+            "protocol": "ollama",
+            "api_base": "http://127.0.0.1:11434",
+            "model": "qwen3-vl:latest",
+            "api_key": "",
+        },
+    )
+    providers.setdefault(
+        "lmstudio",
+        {
+            "label": "本机 LM Studio (OpenAI 兼容 · Qwen2.5-VL 等本地视觉 · 免Key/0费用)",
+            "protocol": "openai",
+            "api_base": "http://127.0.0.1:1234/v1",
+            "model": "qwen2.5-vl-7b-instruct",
+            "api_key": "",
+        },
+    )
     return tpl
 
 
@@ -515,6 +563,8 @@ def save_user_config_patch(patch: Dict[str, Any]) -> Dict[str, Any]:
 
     for scalar_key in (
         "active_provider",
+        "style_provider_override",
+        "character_provider_override",
         "thinking_mode",
         "allow_soft_nsfw_search",
         "default_base_model",

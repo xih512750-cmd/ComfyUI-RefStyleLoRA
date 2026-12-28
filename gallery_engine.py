@@ -21,8 +21,9 @@ import os
 import re
 import time
 import uuid
+import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from PIL import Image, ImageOps
 
@@ -543,3 +544,200 @@ def delete_user_gallery_card(card_id: str) -> Dict[str, Any]:
         except Exception:
             pass
     return {"ok": True, "deleted_id": cid}
+
+
+# ===========================================================================
+# v1.8.1 Shareable Personal Corridor Pack Export / Import (.refstyle.zip)
+# ===========================================================================
+# Pure lightweight pack: ONLY metadata-free WebP thumbs + clean recipe JSON.
+# ZERO model weights, ZERO API secrets, ZERO personal disk paths.
+
+MAX_PACK_IMPORT_BYTES = 25 * 1024 * 1024  # 25 MB safety limit
+MAX_PACK_CARDS = 120
+
+
+def export_user_gallery_pack(
+    card_ids: Optional[Sequence[str]] = None,
+    pack_name: str = "",
+) -> Tuple[bytes, str, int]:
+    """Build a clean, privacy-free `.refstyle.zip` pack of the user's personal corridor cards."""
+    user_cards = _load_user_cards()
+    id_filter = {str(x).strip() for x in (card_ids or []) if str(x).strip()}
+    selected = [c for c in user_cards if not id_filter or str(c.get("id") or "") in id_filter]
+    if not selected:
+        raise ValueError("个人收藏走廊目前为空，请先用「⭐ 收藏本地图」添加卡片后再导出。")
+
+    clean_cards: List[Dict[str, Any]] = []
+    thumbs_to_pack: List[Tuple[str, Path]] = []
+    for idx, c in enumerate(selected[:MAX_PACK_CARDS], 1):
+        thumb = str(c.get("thumb") or "").strip()
+        tp = resolve_gallery_thumb_path("user", thumb) if thumb else None
+        packed_thumb = f"card_{idx:03d}.webp" if (tp and tp.is_file()) else ""
+        if tp and tp.is_file():
+            thumbs_to_pack.append((packed_thumb, tp))
+        clean_loras = []
+        for l in (c.get("loras") or [])[:8]:
+            if not isinstance(l, dict):
+                continue
+            fn = _normalize_lora_basename(str(l.get("filename") or ""))
+            if not fn:
+                continue
+            clean_loras.append({
+                "filename": fn,
+                "display_name": str(l.get("display_name") or re.sub(r"\.safetensors$", "", fn, flags=re.IGNORECASE)),
+                "strength": round(float(l.get("strength", 0.5)), 2),
+            })
+        clean_cards.append({
+            "title": str(c.get("title") or f"风格卡 {idx}")[:48],
+            "category": str(c.get("category") or DEFAULT_CATEGORIES[0])[:24],
+            "summary": str(c.get("summary") or "")[:140],
+            "tags": [str(t)[:20] for t in (c.get("tags") or [])[:6]],
+            "thumb": packed_thumb,
+            "base_model": str(c.get("base_model") or "krea2"),
+            "aspect_id": str(c.get("aspect_id") or "2:3"),
+            "width": int(c.get("width") or 832),
+            "height": int(c.get("height") or 1248),
+            "loras": clean_loras,
+            "triggers": list(c.get("triggers") or []),
+            "triggers_prefix": str(c.get("triggers_prefix") or ""),
+            "original_character": str(c.get("original_character") or "1girl, solo"),
+            "scene_pose_block": str(c.get("scene_pose_block") or c.get("original_prompt") or ""),
+            "style_template": str(c.get("style_template") or ""),
+            "original_prompt": str(c.get("original_prompt") or ""),
+        })
+
+    manifest = {
+        "format": "refstyle_gallery_pack_v1",
+        "plugin_version": config_manager.PLUGIN_VERSION,
+        "provenance_id": _BUILD_PROVENANCE_ID,
+        "pack_name": str(pack_name or f"RefStyle走廊分享包_{time.strftime('%Y%m%d')}").strip()[:48],
+        "exported_at": int(time.time()),
+        "card_count": len(clean_cards),
+        "cards": clean_cards,
+    }
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        zf.writestr("pack_manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"))
+        for arc_name, src_path in thumbs_to_pack:
+            zf.write(src_path, f"thumbs/{arc_name}")
+
+    safe_stem = re.sub(r"[^a-zA-Z0-9\u4e00-\u9fff_-]+", "_", manifest["pack_name"]).strip("_") or "refstyle_pack"
+    return buf.getvalue(), f"{safe_stem}.refstyle.zip", len(clean_cards)
+
+
+def import_user_gallery_pack(zip_bytes: bytes) -> Dict[str, Any]:
+    """Safely validate and import a `.refstyle.zip` corridor share pack into user gallery."""
+    if not zip_bytes:
+        return {"ok": False, "error": "导入文件为空。"}
+    if len(zip_bytes) > MAX_PACK_IMPORT_BYTES:
+        return {"ok": False, "error": f"分享包体积超过上限（最大 {MAX_PACK_IMPORT_BYTES // (1024 * 1024)} MB）。"}
+
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(zip_bytes), "r")
+    except Exception as e:
+        return {"ok": False, "error": f"无效的 ZIP / .refstyle.zip 压缩包：{e}"}
+
+    with zf:
+        for info in zf.infolist():
+            nm = info.filename.replace("\\", "/")
+            if nm.startswith("/") or ".." in nm.split("/"):
+                return {"ok": False, "error": f"安全拦截：分享包包含非法路径 ({nm})。"}
+        if "pack_manifest.json" not in zf.namelist():
+            return {"ok": False, "error": "不是有效的 RefStyle 走廊分享包（缺少 pack_manifest.json）。"}
+        try:
+            manifest = json.loads(zf.read("pack_manifest.json").decode("utf-8"))
+        except Exception as e:
+            return {"ok": False, "error": f"pack_manifest.json 解析失败：{e}"}
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("cards"), list):
+            return {"ok": False, "error": "分享包清单格式无效。"}
+
+        existing = _load_user_cards()
+        dedup_sigs = {
+            (str(c.get("title") or "").strip().lower(), str(c.get("original_prompt") or "").strip()[:120].lower())
+            for c in existing
+        }
+        thumbs_dir = get_user_thumbs_dir()
+        imported = 0
+        skipped = 0
+
+        for raw_c in manifest["cards"][:MAX_PACK_CARDS]:
+            if not isinstance(raw_c, dict):
+                continue
+            title = str(raw_c.get("title") or "").strip()[:48] or "导入风格卡"
+            orig_p = str(raw_c.get("original_prompt") or raw_c.get("scene_pose_block") or "").strip()[:2000]
+            sig = (title.lower(), orig_p[:120].lower())
+            if sig in dedup_sigs:
+                skipped += 1
+                continue
+            dedup_sigs.add(sig)
+
+            cid = f"ug_{int(time.time())}_{uuid.uuid4().hex[:6]}"
+            thumb_name = ""
+            raw_th = Path(str(raw_c.get("thumb") or "")).name
+            if raw_th:
+                cand_member = f"thumbs/{raw_th}"
+                if cand_member in zf.namelist():
+                    try:
+                        img_raw = zf.read(cand_member)
+                        with Image.open(io.BytesIO(img_raw)) as im:
+                            rgb = ImageOps.exif_transpose(im).convert("RGB")
+                            rgb.thumbnail((560, 560), Image.Resampling.LANCZOS)
+                            thumb_name = f"{cid}.webp"
+                            rgb.save(thumbs_dir / thumb_name, "WEBP", quality=84, method=6)
+                    except Exception:
+                        thumb_name = ""
+
+            clean_loras = []
+            for l in (raw_c.get("loras") or [])[:8]:
+                if not isinstance(l, dict):
+                    continue
+                fn = _normalize_lora_basename(str(l.get("filename") or ""))
+                if not fn:
+                    continue
+                clean_loras.append({
+                    "filename": fn,
+                    "display_name": str(l.get("display_name") or re.sub(r"\.safetensors$", "", fn, flags=re.IGNORECASE)),
+                    "strength": round(max(-1.5, min(1.5, float(l.get("strength", 0.5)))), 2),
+                })
+
+            scene_blk = str(raw_c.get("scene_pose_block") or orig_p).strip()
+            tpl = str(raw_c.get("style_template") or "").strip()
+            if "{CHARACTER}" not in tpl:
+                tpl = f"{{CHARACTER}}, {scene_blk}" if scene_blk else "{CHARACTER}"
+
+            existing.append({
+                "id": cid,
+                "scope": "user",
+                "title": title,
+                "category": str(raw_c.get("category") or DEFAULT_CATEGORIES[0])[:24],
+                "summary": str(raw_c.get("summary") or "来自走廊分享包")[:140],
+                "tags": [str(t)[:20] for t in (raw_c.get("tags") or ["导入分享包"])[:6]],
+                "thumb": thumb_name,
+                "base_model": str(raw_c.get("base_model") or "krea2"),
+                "aspect_id": str(raw_c.get("aspect_id") or "2:3"),
+                "width": int(raw_c.get("width") or 832),
+                "height": int(raw_c.get("height") or 1248),
+                "loras": clean_loras,
+                "triggers": list(raw_c.get("triggers") or []),
+                "triggers_prefix": str(raw_c.get("triggers_prefix") or ""),
+                "original_character": str(raw_c.get("original_character") or "1girl, solo"),
+                "scene_pose_block": scene_blk,
+                "style_template": tpl,
+                "original_prompt": orig_p,
+                "meta_source": "imported_pack",
+                "created_at": int(time.time()),
+            })
+            imported += 1
+
+        if imported > 0:
+            _save_user_cards(existing)
+
+    return {
+        "ok": True,
+        "pack_name": str(manifest.get("pack_name") or "走廊分享包"),
+        "imported_count": imported,
+        "skipped_duplicate_count": skipped,
+        "total_user_cards": len(existing),
+        "message": f"📦 已导入 {imported} 套风格卡到个人走廊" + (f"（跳过 {skipped} 套重复项）" if skipped else "") + "！",
+    }

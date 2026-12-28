@@ -34,11 +34,12 @@ import requests
 from PIL import Image, ImageDraw
 
 try:
-    from . import character_engine, civitai_fallback, config_manager, prompt_engine, style_engine
+    from . import character_engine, civitai_fallback, config_manager, memory_engine, prompt_engine, style_engine
 except ImportError:
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
+    import memory_engine  # type: ignore
     import prompt_engine  # type: ignore
     import style_engine  # type: ignore
 
@@ -617,13 +618,15 @@ def _build_refine_prompt(
     user_feedback: str,
     max_single_weight: float,
     max_total_weight: float,
+    constraints_block: str = "",
 ) -> str:
     fb_block = f"\nUser's specific critique (HIGHEST PRIORITY to fix): {user_feedback}" if user_feedback else ""
     spare_block = (
         f"\nAvailable SPARE local style LoRAs in user's library (you may optionally recommend `add` using exact code `Sxx` ONLY if clearly needed to close a specific visual gap):\n{spare_catalog_text}"
         if spare_catalog_text
-        else "\n(No additional spare local style LoRAs available — focus on adjusting current LoRA weights and patching the prompt.)"
+        else "\n(No additional spare local style LoRAs available — focus on adjusting current LoRA weights, patching prompts, and recommending Civitai search keywords if a missing style LoRA is needed.)"
     )
+    cons_block = f"\n\n{constraints_block}" if constraints_block else ""
     return f"""You are an elite AI art director and ComfyUI visual QA specialist for {base_disp}.
 You are given THREE images:
 - Image 1: TARGET REFERENCE IMAGE (the ideal look the user wants to match).
@@ -632,7 +635,7 @@ You are given THREE images:
 
 Current mounted LoRAs (with their exact codes & current weights):
 {current_loras_text or "(None mounted)"}
-{spare_block}
+{spare_block}{cons_block}
 
 Current Positive Prompt used to generate Image 2:
 {current_prompt or "(Empty)"}
@@ -641,13 +644,18 @@ Current Positive Prompt used to generate Image 2:
 Your Job — Diagnose every visual gap honestly and output a surgical refinement plan:
 1. Score the visual similarity honestly (`similarity_score`: 0-100). Do NOT flatter; pinpoint exact differences in lighting/rim light, color temperature/saturation, brushwork/lineart weight, shadow depth/hue, composition/framing, and texture/optical bloom.
 2. For each currently mounted LoRA (`C01..`), decide whether to `keep`, `adjust` (raise/lower weight in `[0.15, {max_single_weight:.2f}]`), or `remove` (if it makes the image overly 3D/muddy/wrong style). Optionally `add` 1-2 spare LoRAs (`Sxx`) ONLY if they directly solve a missing visual element. Keep total weight of kept+adjusted+added style LoRAs <= {max_total_weight:.2f}. Never hallucinate codes!
-3. Produce a drop-in `refined_prompt` that preserves the intended subject/character while fixing the diagnosed lighting, color, brushwork, shadow, and optical gaps. Follow this exact output format for `refined_prompt`:
+3. Also assess whether the user's LOCAL LoRA library can fully close the visual gap (`local_library_sufficient`: true/false). If the reference image clearly uses a distinctive medium, artist brushwork, lighting effect, or lens/film aesthetic that NONE of the local LoRAs (`Cxx` / `Sxx`) truly replicate, set `local_library_sufficient: false`, explain briefly in `civitai_gap_reason`, and output 2-4 crisp Civitai English style search keywords in `civitai_gap_keywords` (e.g. `["anime in real", "film bloom", "watercolor impasto", "fisheye lens"]`, avoiding generic noise words like lone `"cinematic"`).
+4. Produce a drop-in `refined_prompt` that preserves the intended subject/character while fixing the diagnosed lighting, color, brushwork, shadow, and optical gaps. Follow this exact output format for `refined_prompt`:
    {fmt_rule}
+5. Also output `negative_prompt_patch` (list of 0-8 concise English negative tags to suppress defects observed in Image 2, such as `"3d render"`, `"glossy plastic skin"`, `"overexposed"`, `"muddy shadows"`, `"thick black outlines"` — empty list if none needed).
 
 Return STRICT JSON ONLY (no markdown outside JSON):
 {{
   "similarity_score": 84,
   "verdict_summary": "一句话核心诊断（中文，直指最影响还原度的1-2个差距）",
+  "local_library_sufficient": false,
+  "civitai_gap_reason": "本地库缺少能还原参考图通透水彩晕染与冷暖胶片光晕的对应画风 LoRA（若本地足够则留空）",
+  "civitai_gap_keywords": ["watercolor anime", "film bloom", "soft rim lighting"],
   "diffs": [
     {{"dim": "光影", "status": "偏弱", "finding": "具体差距说明（中文，<=28字）"}},
     {{"dim": "色彩", "status": "偏移", "finding": "..."}},
@@ -665,6 +673,7 @@ Return STRICT JSON ONLY (no markdown outside JSON):
     "+ 强化右侧暖金逆光轮廓光与暗部冷蓝反光",
     "- 弱化过度光滑的3D高光表述，改为通透赛璐璐平涂+轻厚涂"
   ],
+  "negative_prompt_patch": ["3d render", "cgi", "glossy plastic skin", "overexposed"],
   "refined_prompt": "Full ready-to-paste improved positive prompt...",
   "recommended_next_step": "建议锁定当前随机种子（固定构图）直接复跑一轮对比效果。"
 }}"""
@@ -684,10 +693,12 @@ def visual_diff_refine(
     max_single_weight: float = 1.00,
     max_total_weight: float = 3.50,
     provider_override: Optional[str] = None,
+    search_civitai_on_gap: bool = True,
 ) -> Dict[str, Any]:
     """
-    Compare Reference Image vs Generated Image side-by-side (including 48% macro detail crops)
-    and return concrete LoRA weight/swap adjustments + patched prompt for 90% -> 98%+ refinement.
+    Compare Reference Image vs Generated Image side-by-side (including 48% macro detail crops),
+    return concrete local LoRA adjustments + positive/negative prompt patches, AND automatically
+    search + visually rank Civitai candidates when local LoRAs leave an uncovered visual gap!
     """
     t0 = time.perf_counter()
     cfg = config_manager.load_raw_config()
@@ -757,6 +768,13 @@ def visual_diff_refine(
         except Exception:
             pass
 
+    all_cand_fns = [v.get("filename", "") for v in cur_map.values()] + [v.get("filename", "") for v in spare_map.values()]
+    constraints_block = ""
+    try:
+        constraints_block = memory_engine.format_constraints_prompt_block(str(base_spec.get("id") or "krea2"), all_cand_fns)
+    except Exception:
+        constraints_block = ""
+
     detail_pair = _build_side_by_side_detail_pair(ref_image, gen_image)
     prompt = _build_refine_prompt(
         base_disp=base_disp,
@@ -767,6 +785,7 @@ def visual_diff_refine(
         user_feedback=user_feedback.strip(),
         max_single_weight=max_single_weight,
         max_total_weight=max_total_weight,
+        constraints_block=constraints_block,
     )
 
     tm = str(cfg.get("thinking_mode", "high")).strip().lower()
@@ -929,20 +948,176 @@ def visual_diff_refine(
 
     refined_prompt = prompt_engine._clean_prompt_output(str(parsed.get("refined_prompt") or ""))
     patch_notes = [str(x).strip() for x in (parsed.get("prompt_patch_notes") or []) if str(x).strip()]
+    neg_patch_raw = parsed.get("negative_prompt_patch")
+    if isinstance(neg_patch_raw, str):
+        neg_patch_list = [x.strip() for x in re.split(r"[,;\n]+", neg_patch_raw) if x.strip()][:10]
+    elif isinstance(neg_patch_raw, list):
+        neg_patch_list = [str(x).strip() for x in neg_patch_raw if str(x).strip()][:10]
+    else:
+        neg_patch_list = []
+    neg_patch_str = ", ".join(neg_patch_list)
     next_step = str(parsed.get("recommended_next_step") or "建议锁定当前随机种子再跑一轮对比效果。").strip()
+
+    # v1.8.1 Visual Diff QA -> Civitai Gap Search & Visual Ranking Comparison!
+    local_sufficient = bool(parsed.get("local_library_sufficient", sim_score >= 86))
+    gap_reason = str(parsed.get("civitai_gap_reason") or "").strip()
+    gap_kws = [str(x).strip() for x in (parsed.get("civitai_gap_keywords") or []) if str(x).strip()][:4]
+    civitai_gap: Dict[str, Any] = {
+        "ok": True,
+        "triggered": False,
+        "base_model": base_disp,
+        "gap_reason": gap_reason,
+        "keywords": gap_kws,
+        "results": [],
+        "report": "",
+    }
+    should_search_civ = (
+        bool(search_civitai_on_gap)
+        and base_spec.get("mode") != "nai_prompt"
+        and (not local_sufficient or sim_score < 85)
+        and bool(gap_kws)
+    )
+    if should_search_civ:
+        civ_base = str(base_spec.get("civitai_base") or "All")
+        civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
+        extra_links = civitai_fallback.build_platform_search_links(gap_kws, base_spec)
+        try:
+            civ_res = civitai_fallback.search_and_rerank_civitai(
+                ref_image,
+                keywords=gap_kws,
+                base_model=civ_base,
+                top_k=5,
+                style_prompt=gap_reason,
+                base_models_list=civ_bases,
+                existing_local_matches=next_style_loras,
+                provider_override=provider_override,
+                use_vlm_rerank=True,
+            )
+            civ_res["triggered"] = True
+            civ_res["base_model"] = base_disp
+            civ_res["gap_reason"] = gap_reason
+            civ_res["keywords"] = gap_kws
+            civ_res["search_links"] = extra_links
+            # Run 5-way local dedup & auto-recall so already-installed local LoRAs are recalled instead of re-downloaded!
+            temp_local = {
+                "profile_name": eff_profile,
+                "base_model": base_spec["id"],
+                "matches": next_style_loras,
+                "trigger_prompt": "",
+                "report": "",
+            }
+            reconciled_local, civ_res = civitai_fallback.reconcile_civitai_with_local_library(
+                temp_local,
+                civ_res,
+                max_loras=8,
+                max_single_weight=max_single_weight,
+                max_total_weight=max_total_weight,
+                clip_weight_ratio=0.6,
+            )
+            next_style_loras = list(reconciled_local.get("matches") or next_style_loras)
+            civitai_gap = civ_res
+        except Exception as e:
+            civitai_gap = {
+                "ok": False,
+                "triggered": True,
+                "base_model": base_disp,
+                "gap_reason": gap_reason,
+                "keywords": gap_kws,
+                "results": [],
+                "search_links": extra_links,
+                "report": f"C 站补差检索异常：{civitai_fallback._sanitize_error_msg(str(e))}",
+            }
 
     return {
         "ok": True,
         "similarity_score": sim_score,
         "verdict_summary": verdict or f"当前成图与目标参考图视觉契合度约 {sim_score}%。",
+        "local_library_sufficient": local_sufficient,
+        "civitai_gap_reason": gap_reason,
+        "civitai_gap_keywords": gap_kws,
+        "civitai_gap_recommendations": civitai_gap,
         "diffs": diffs,
         "lora_adjustments": adjustments,
         "updated_style_loras": next_style_loras,
         "updated_char_loras": next_char_loras,
         "prompt_patch_notes": patch_notes,
+        "negative_prompt_patch": neg_patch_list,
+        "negative_prompt_patch_str": neg_patch_str,
         "refined_prompt": refined_prompt or current_prompt,
         "recommended_next_step": next_step,
         "elapsed_sec": round(time.perf_counter() - t0, 2),
+    }
+
+
+def find_missing_lora_on_civitai(
+    filename: str,
+    *,
+    display_name: str = "",
+    base_model: str = "krea2",
+    custom_base_model: str = "",
+) -> Dict[str, Any]:
+    """
+    Search Civitai strictly for a specific missing Style Corridor LoRA by filename stem & display name,
+    enabling 1-click "⬇️ 一键搜 C 站补齐" directly inside the Style Corridor modal.
+    """
+    fn = Path(str(filename or "").replace("\\", "/")).name.strip()
+    if not fn:
+        return {"ok": False, "error": "缺少 LoRA 文件名。"}
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    civ_base = str(base_spec.get("civitai_base") or "All")
+    civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
+
+    stem = re.sub(r"\.safetensors$", "", fn, flags=re.IGNORECASE)
+    # Clean common suffixes/prefixes like `_v1.0`, `Krea2_`, `-ep10`, `-st8000`
+    q_clean = re.sub(r"(?i)(?:^krea[_-]?2[_-]?|[_-]?krea[_-]?2(?:[_-]?v\d+(?:\.\d+)?)?|[_-]?v\d+(?:\.\d+)*|[_-]?(?:ep|st|r)\d+)$", "", stem)
+    q_clean = re.sub(r"[_\-]+", " ", q_clean).strip()
+    disp_clean = re.sub(r"^#\d+\s*", "", str(display_name or "")).strip()
+    disp_en = " ".join(re.findall(r"[A-Za-z0-9][A-Za-z0-9\-']+", disp_clean))
+
+    kws: List[str] = []
+    for cand in (q_clean, stem.replace("_", " "), disp_en):
+        c = str(cand or "").strip()
+        if c and len(c) >= 2 and c.lower() not in {x.lower() for x in kws}:
+            kws.append(c)
+    if not kws:
+        kws = [stem]
+
+    candidates = civitai_fallback._fetch_civitai_candidates(
+        kws[:3],
+        base_model=civ_base,
+        limit_per_kw=8,
+        max_total_candidates=12,
+        base_models_list=civ_bases,
+    )
+    target_norm = re.sub(r"[^a-z0-9]+", "", stem.lower())
+
+    def _match_score(c: Dict[str, Any]) -> Tuple[int, int]:
+        cfn = re.sub(r"\.safetensors$", "", str(c.get("filename") or ""), flags=re.IGNORECASE)
+        cnm = str(c.get("name") or "")
+        cfn_norm = re.sub(r"[^a-z0-9]+", "", cfn.lower())
+        cnm_norm = re.sub(r"[^a-z0-9]+", "", cnm.lower())
+        sc = 0
+        if cfn.lower() == stem.lower():
+            sc += 100
+        elif target_norm and cfn_norm and (target_norm in cfn_norm or cfn_norm in target_norm):
+            sc += 70
+        elif target_norm and cnm_norm and (target_norm in cnm_norm or cnm_norm in target_norm):
+            sc += 55
+        else:
+            t_tokens = set(re.findall(r"[a-z0-9]{3,}", stem.lower()))
+            c_tokens = set(re.findall(r"[a-z0-9]{3,}", (cfn + " " + cnm).lower()))
+            sc += 15 * len(t_tokens & c_tokens)
+        return (sc, int(c.get("downloads") or 0))
+
+    candidates.sort(key=_match_score, reverse=True)
+    top3 = candidates[:3]
+    links = civitai_fallback.build_platform_search_links(kws[:2], base_spec)
+    return {
+        "ok": True,
+        "query_used": kws[:3],
+        "base_model": base_spec["display_name"],
+        "results": top3,
+        "search_links": links,
     }
 
 

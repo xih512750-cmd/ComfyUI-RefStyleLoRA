@@ -13,6 +13,12 @@
  * - Live color-coded Encoder Preview + 1-click "🚀 一键写入画布" + "↩ 撤销" + "📋 复制完整词 / 分区模板"
  */
 
+import {
+  pushHistorySnapshot,
+  restoreHistorySnapshot,
+  hasHistoryUndo,
+} from "./rsl_canvas.js";
+
 const _RSL_GALLERY_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE";
 const _RSL_GALLERY_PROVENANCE_ID = "e8478709cbd04b662557c67d";
 
@@ -91,206 +97,19 @@ function buildBuiltinCharacterPrompt(ch, keepOutfit = true) {
 }
 
 // ---------------------------------------------------------------------------
-// Canvas Snapshot & 1-Click Undo
+// Canvas Snapshot & 15-Step Shared History Stack Bridge (v1.8.1)
 // ---------------------------------------------------------------------------
 
-let _lastCanvasSnapshot = null;
-
 export function hasCanvasUndo() {
-  return Boolean(_lastCanvasSnapshot);
+  return hasHistoryUndo();
 }
 
-export function snapshotCanvasState({ app, findPrimaryPositivePromptWidget, findPrimaryResolutionTarget }) {
-  const graph = app?.graph;
-  if (!graph || !Array.isArray(graph._nodes)) return null;
-
-  const snap = {
-    ts: Date.now(),
-    loraKind: null,
-    loraNodeId: null,
-    loraData: null,
-    promptNodeId: null,
-    promptWidgetName: null,
-    promptText: null,
-    resData: null,
-  };
-
-  // 1. Capture active LoRA loader state
-  const kreaLoaders = graph._nodes
-    .filter((n) => n && (n.comfyClass === "Krea2MultiLoraLoader" || n.type === "Krea2MultiLoraLoader"))
-    .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
-  if (kreaLoaders.length > 0) {
-    const node = kreaLoaders[0];
-    const slots = [];
-    for (let i = 1; i <= 10; i++) {
-      const onW = (node.widgets || []).find((w) => w && w.name === `lora_${i}_on`);
-      const loraW = (node.widgets || []).find((w) => w && w.name === `lora_${i}`);
-      const strW = (node.widgets || []).find((w) => w && w.name === `strength_${i}`);
-      if (!loraW) break;
-      slots.push({
-        idx: i,
-        on: Boolean(onW?.value),
-        lora: String(loraW.value ?? "None"),
-        strength: Number(strW?.value ?? 0.6),
-      });
-    }
-    snap.loraKind = "krea2";
-    snap.loraNodeId = node.id;
-    snap.loraData = { mode: node.mode, slots };
-  } else {
-    const powerLoaders = graph._nodes
-      .filter((n) => n && typeof n.type === "string" && n.type.includes("Power Lora Loader"))
-      .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
-    if (powerLoaders.length > 0) {
-      const node = powerLoaders[0];
-      const rows = (node.widgets || [])
-        .filter((w) => w && typeof w.name === "string" && w.name.startsWith("lora_") && w.value && typeof w.value === "object")
-        .map((w) => ({ name: w.name, value: { ...w.value } }));
-      snap.loraKind = "rgthree";
-      snap.loraNodeId = node.id;
-      snap.loraData = { mode: node.mode, rows };
-    } else {
-      const nativeLoaders = graph._nodes
-        .filter((n) => n && (n.type === "LoraLoaderModelOnly" || n.type === "LoraLoader"))
-        .sort((a, b) => (a.mode === 0 ? 0 : 1) - (b.mode === 0 ? 0 : 1));
-      if (nativeLoaders.length > 0) {
-        const node = nativeLoaders[0];
-        const wName = (node.widgets || []).find((w) => w.name === "lora_name");
-        const wModel = (node.widgets || []).find((w) => w.name === "strength_model");
-        const wClip = (node.widgets || []).find((w) => w.name === "strength_clip");
-        snap.loraKind = "native";
-        snap.loraNodeId = node.id;
-        snap.loraData = {
-          mode: node.mode,
-          lora_name: wName?.value,
-          strength_model: wModel?.value,
-          strength_clip: wClip?.value,
-        };
-      }
-    }
-  }
-
-  // 2. Capture positive prompt
-  try {
-    const pf = findPrimaryPositivePromptWidget();
-    if (pf && pf.ok && pf.node && pf.widget) {
-      snap.promptNodeId = pf.node.id;
-      snap.promptWidgetName = pf.widget.name;
-      snap.promptText = String(pf.widget.value ?? "");
-    }
-  } catch {}
-
-  // 3. Capture resolution
-  try {
-    const rf = findPrimaryResolutionTarget();
-    if (rf && rf.ok && rf.wTarget && rf.hTarget) {
-      snap.resData = {
-        wNodeId: rf.wTarget.node.id,
-        wWidgetName: rf.wTarget.widget.name,
-        wVal: Number(rf.wTarget.widget.value),
-        hNodeId: rf.hTarget.node.id,
-        hWidgetName: rf.hTarget.widget.name,
-        hVal: Number(rf.hTarget.widget.value),
-      };
-    }
-  } catch {}
-
-  _lastCanvasSnapshot = snap;
-  return snap;
+export function snapshotCanvasState({ label = "走廊写入" } = {}) {
+  return pushHistorySnapshot(label);
 }
 
-export function restoreCanvasSnapshot({ app, setNodeWidgetVal, onPromptRestored, onResolutionRestored }) {
-  const snap = _lastCanvasSnapshot;
-  if (!snap) {
-    return { ok: false, message: "暂无可撤销的画布写入记录。" };
-  }
-  const graph = app?.graph;
-  if (!graph || !Array.isArray(graph._nodes)) {
-    return { ok: false, message: "未检测到当前画布。" };
-  }
-  const getNode = (id) =>
-    typeof graph.getNodeById === "function"
-      ? graph.getNodeById(id)
-      : graph._nodes.find((n) => n && n.id === id) || null;
-
-  const restoredParts = [];
-
-  if (snap.loraKind && snap.loraNodeId != null && snap.loraData) {
-    const node = getNode(snap.loraNodeId);
-    if (node) {
-      node.mode = snap.loraData.mode;
-      if (snap.loraKind === "krea2") {
-        for (const s of snap.loraData.slots) {
-          const onW = (node.widgets || []).find((w) => w && w.name === `lora_${s.idx}_on`);
-          const loraW = (node.widgets || []).find((w) => w && w.name === `lora_${s.idx}`);
-          const strW = (node.widgets || []).find((w) => w && w.name === `strength_${s.idx}`);
-          setNodeWidgetVal(node, onW, s.on);
-          setNodeWidgetVal(node, loraW, s.lora);
-          setNodeWidgetVal(node, strW, s.strength);
-        }
-        restoredParts.push("LoRA 槽位");
-      } else if (snap.loraKind === "rgthree") {
-        const snapMap = new Map(snap.loraData.rows.map((r) => [r.name, r.value]));
-        for (const w of node.widgets || []) {
-          if (w && typeof w.name === "string" && w.name.startsWith("lora_") && w.value && typeof w.value === "object") {
-            if (snapMap.has(w.name)) {
-              w.value = { ...snapMap.get(w.name) };
-            } else {
-              w.value = { ...w.value, on: false };
-            }
-          }
-        }
-        restoredParts.push("LoRA 列表");
-      } else if (snap.loraKind === "native") {
-        const wName = (node.widgets || []).find((w) => w.name === "lora_name");
-        const wModel = (node.widgets || []).find((w) => w.name === "strength_model");
-        const wClip = (node.widgets || []).find((w) => w.name === "strength_clip");
-        if (wName && snap.loraData.lora_name !== undefined) setNodeWidgetVal(node, wName, snap.loraData.lora_name);
-        if (wModel && snap.loraData.strength_model !== undefined) setNodeWidgetVal(node, wModel, snap.loraData.strength_model);
-        if (wClip && snap.loraData.strength_clip !== undefined) setNodeWidgetVal(node, wClip, snap.loraData.strength_clip);
-        restoredParts.push("LoRA 节点");
-      }
-      node.setDirtyCanvas?.(true, true);
-    }
-  }
-
-  if (snap.promptNodeId != null && snap.promptWidgetName) {
-    const pNode = getNode(snap.promptNodeId);
-    const pW = (pNode?.widgets || []).find((w) => w && w.name === snap.promptWidgetName);
-    if (pNode && pW) {
-      setNodeWidgetVal(pNode, pW, snap.promptText ?? "");
-      pNode.setDirtyCanvas?.(true, true);
-      onPromptRestored?.(snap.promptText ?? "");
-      restoredParts.push("正面提示词");
-    }
-  }
-
-  if (snap.resData) {
-    const wNode = getNode(snap.resData.wNodeId);
-    const hNode = getNode(snap.resData.hNodeId);
-    const wW = (wNode?.widgets || []).find((w) => w && w.name === snap.resData.wWidgetName);
-    const hW = (hNode?.widgets || []).find((w) => w && w.name === snap.resData.hWidgetName);
-    if (wNode && wW && hNode && hW) {
-      setNodeWidgetVal(wNode, wW, snap.resData.wVal);
-      setNodeWidgetVal(hNode, hW, snap.resData.hVal);
-      wNode.setDirtyCanvas?.(true, true);
-      hNode.setDirtyCanvas?.(true, true);
-      onResolutionRestored?.(snap.resData.wVal, snap.resData.hVal);
-      restoredParts.push(`画幅 ${snap.resData.wVal}×${snap.resData.hVal}`);
-    }
-  }
-
-  graph.setDirtyCanvas?.(true, true);
-  app?.canvas?.setDirty?.(true, true);
-  try {
-    window.dispatchEvent(new CustomEvent("krea2-catalog-stack-changed"));
-  } catch {}
-  _lastCanvasSnapshot = null;
-
-  return {
-    ok: true,
-    message: `↩ 已撤销上次写入并还原：${restoredParts.join(" · ") || "画布状态"}！`,
-  };
+export function restoreCanvasSnapshot({ onPromptRestored, onResolutionRestored } = {}) {
+  return restoreHistorySnapshot(null, { onPromptRestored, onResolutionRestored });
 }
 
 // ---------------------------------------------------------------------------
@@ -950,6 +769,19 @@ export async function openStyleGalleryModal(ctx) {
     selectedBuiltinId: "",
     builtinKeepOutfit: true,
     customCharText: "",
+    // Outfit presets (45 curated + external) + v1.8.1 Unlimited Vibe Outfit Gacha
+    outfitItems: [],
+    outfitCategories: [],
+    vibeThemes: [],
+    selectedOutfitId: "",
+    selectedVibeId: "daily",
+    generatedOutfit: null,
+    recentOutfits: [],
+    onlyCompleteLoras: false,
+    // Batch queue multi-style runner mode
+    batchMode: false,
+    batchIds: [],
+    batchRunning: false,
     // Editable Block ① / Block ③ overrides per card
     cardTriggersOverride: {},
     cardSceneOverride: {},
@@ -976,7 +808,12 @@ export async function openStyleGalleryModal(ctx) {
         </div>
         <div class="rslg-top-tools">
           <input class="rslg-search" data-g="search" placeholder="🔎 搜画风、光影、LoRA、标签..." />
+          <button class="rslg-btn" data-ga="gacha-roll" title="锁定当前角色与服装，随机抽取一套风格大片！">🎲 抽卡</button>
+          <button class="rslg-btn" data-ga="toggle-batch" data-g="batch-toggle-btn" title="多选多套风格卡片，锁定当前角色一键批量提交 ComfyUI 队列出套图！">🔁 轮跑</button>
           <button class="rslg-btn rslg-btn-gold" data-ga="toggle-collector" data-g="col-toggle-btn">⭐ 收藏本地图</button>
+          <button class="rslg-btn" data-ga="export-pack" title="将个人收藏走廊打包为轻量 .refstyle.zip 分享给朋友（仅含无元数据 WebP + 配方，零模型权重/零密钥）">📤 导出包</button>
+          <button class="rslg-btn" data-ga="import-pack-btn" title="导入别人分享的 .refstyle.zip 个人风格走廊包">📥 导入包</button>
+          <input type="file" accept=".zip,.refstyle.zip" class="rslg-hidden" data-g="import-pack-file" />
           <button class="rslg-btn" data-ga="refresh" title="刷新走廊与本地 LoRA 状态">🔄</button>
           <button class="rslg-btn" data-ga="close">✕ 关闭</button>
         </div>
@@ -1061,6 +898,7 @@ export async function openStyleGalleryModal(ctx) {
           </div>
           <div class="rslg-footer">
             <div data-g="footer-msg" class="rslg-toast rslg-hidden"></div>
+            <button class="rslg-btn rslg-btn-emerald rslg-hidden" style="width:100%; justify-content:center; padding:8px 10px; font-weight:700;" data-ga="run-batch-queue" data-g="batch-run-btn">🔁 批量提交已选风格到 ComfyUI 队列 (0)</button>
             <div style="display:flex; gap:6px;">
               <button class="rslg-btn rslg-btn-primary" style="flex:1; justify-content:center;" data-ga="apply-canvas">🚀 一键写入画布（LoRA + 词 + 画幅）</button>
               <button class="rslg-btn" data-ga="undo-canvas" data-g="undo-btn" title="还原写入前的画布 LoRA、提示词与分辨率" ${hasCanvasUndo() ? "" : "disabled"}>↩ 撤销</button>
@@ -1149,15 +987,27 @@ export async function openStyleGalleryModal(ctx) {
     return String(card.triggers_prefix ?? (card.triggers || []).join(", ")).trim();
   }
 
+  function getSelectedOutfit() {
+    return gState.outfitItems.find((x) => x.id === gState.selectedOutfitId) || null;
+  }
+
   function getBlock2Character(card) {
+    let base = "";
     if (gState.charMode === "builtin") {
       const ch = getSelectedBuiltinChar();
-      if (ch) return buildBuiltinCharacterPrompt(ch, gState.builtinKeepOutfit);
+      if (ch) base = buildBuiltinCharacterPrompt(ch, gState.builtinKeepOutfit);
+    } else if (gState.charMode === "custom") {
+      base = gState.customCharText.trim();
+    } else {
+      base = String(card?.original_character || "1girl, solo").trim();
     }
-    if (gState.charMode === "custom") {
-      return gState.customCharText.trim();
+    const outfitPrompt = gState.generatedOutfit?.prompt_en
+      ? String(gState.generatedOutfit.prompt_en).trim()
+      : (getSelectedOutfit()?.prompt_en || "");
+    if (outfitPrompt) {
+      return base ? `${base.replace(/,\s*$/, "")}, ${outfitPrompt}` : outfitPrompt;
     }
-    return String(card?.original_character || "1girl, solo").trim();
+    return base;
   }
 
   function getBlock3ScenePose(card) {
@@ -1239,6 +1089,9 @@ export async function openStyleGalleryModal(ctx) {
   function getFilteredCards() {
     const q = gState.search.trim().toLowerCase();
     return gState.cards.filter((c) => {
+      if (gState.onlyCompleteLoras && c.total_lora_count > 0 && c.installed_lora_count < c.total_lora_count) {
+        return false;
+      }
       if (gState.activeCategory === "⭐ 我的收藏" && c.scope !== "user") return false;
       if (gState.activeCategory !== "全部" && gState.activeCategory !== "⭐ 我的收藏" && c.category !== gState.activeCategory) {
         return false;
@@ -1269,12 +1122,15 @@ export async function openStyleGalleryModal(ctx) {
       { id: "⭐ 我的收藏", label: `⭐ 我的收藏 (${gState.userCount})` },
       ...gState.categories.map((cat) => ({ id: cat, label: `${cat} (${catCounts.get(cat) || 0})` })),
     ];
-    bar.innerHTML = pills
-      .map(
-        (p) =>
-          `<button class="rslg-cat ${gState.activeCategory === p.id ? "active" : ""}" data-gcat="${esc(p.id)}">${esc(p.label)}</button>`
-      )
-      .join("");
+    const readyCnt = gState.cards.filter((c) => c.total_lora_count === 0 || c.installed_lora_count >= c.total_lora_count).length;
+    bar.innerHTML =
+      pills
+        .map(
+          (p) =>
+            `<button class="rslg-cat ${gState.activeCategory === p.id ? "active" : ""}" data-gcat="${esc(p.id)}">${esc(p.label)}</button>`
+        )
+        .join("") +
+      `<button class="rslg-cat ${gState.onlyCompleteLoras ? "active-green" : ""}" style="margin-left:auto;" data-ga="toggle-only-complete" title="只显示本机 LoRA 已全部齐套（可直接 100% 复刻）的风格卡">✅ 仅看已齐套 (${readyCnt})</button>`;
 
     const colCat = $g('[data-g="col-cat"]');
     if (colCat && !colCat.options.length) {
@@ -1303,12 +1159,17 @@ export async function openStyleGalleryModal(ctx) {
             ? `<span class="rslg-mini-badge ${instCls}" title="本机已安装风格 LoRA 数">LoRA ${c.installed_lora_count}/${c.total_lora_count}</span>`
             : `<span class="rslg-mini-badge">纯词</span>`;
         const userBadge = c.scope === "user" ? `<span class="rslg-mini-badge user">⭐</span>` : "";
+        const batchIdx = gState.batchIds.indexOf(c.id);
+        const batchBadge =
+          gState.batchMode && batchIdx >= 0
+            ? `<span class="rslg-mini-badge" style="background:rgba(14,165,233,0.92); color:#fff; border-color:#38bdf8; font-weight:700;">✓${batchIdx + 1}</span>`
+            : "";
         const thumbUrl = buildApiUrl(c.thumb_url);
         return `
-          <div class="rslg-card ${isSel ? "selected" : ""}" data-gid="${esc(c.id)}">
+          <div class="rslg-card ${isSel ? "selected" : ""}" style="${gState.batchMode && batchIdx >= 0 ? "box-shadow:0 0 0 2px #38bdf8;" : ""}" data-gid="${esc(c.id)}">
             <div class="rslg-card-imgwrap">
               <span class="rslg-ar-chip ${arInfo.cls}" data-ga="cycle-ar" data-gid="${esc(c.id)}" title="点击循环切换 竖 → 横 → 方 画幅">${esc(arInfo.label)}</span>
-              <div class="rslg-card-top-right">${userBadge}${loraBadge}</div>
+              <div class="rslg-card-top-right">${batchBadge}${userBadge}${loraBadge}</div>
               <img src="${esc(thumbUrl)}" alt="${esc(c.title)}" loading="lazy" />
             </div>
             <div class="rslg-card-meta">
@@ -1465,7 +1326,8 @@ export async function openStyleGalleryModal(ctx) {
                   l.installed
                     ? `<input type="range" min="0.05" max="1.25" step="0.05" value="${l.strength}" data-glora-str="${idx}" style="width:66px; accent-color:#38bdf8;" />
                        <span class="rslg-num" data-glora-num="${idx}">${Number(l.strength).toFixed(2)}</span>`
-                    : `<a href="${esc(cUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:10.5px; color:#93c5fd; text-decoration:none; white-space:nowrap;">未装 · 搜C站 ↗</a>`
+                    : `<button type="button" class="rslg-btn rslg-btn-sm rslg-btn-emerald" style="padding:2px 6px; font-size:10.5px;" data-ga="install-missing-lora" data-lfn="${esc(l.filename)}" data-ldisp="${esc(l.display_name)}" data-lbm="${esc(card.base_model || "krea2")}" title="自动在 C 站搜索并一键下载安装这款缺失的风格 LoRA">⬇️ 一键补齐</button>
+                       <a href="${esc(cUrl)}" target="_blank" rel="noopener noreferrer" style="font-size:10px; color:#93c5fd; text-decoration:none; white-space:nowrap;">搜 ↗</a>`
                 }
               </div>
             `;
@@ -1546,10 +1408,58 @@ export async function openStyleGalleryModal(ctx) {
             gState.charMode === "builtin"
               ? `<label style="font-size:11px; color:#a7f3d0; display:inline-flex; align-items:center; gap:5px; cursor:pointer;">
                    <input type="checkbox" data-g="char-outfit-right" ${gState.builtinKeepOutfit ? "checked" : ""} />
-                   附带原作服装（取消勾选仅锁定发色/瞳色/特征，套用其他服装）
+                   附带原作服装（取消勾选仅锁定发色/瞳色/特征，套用下方换装预设）
                  </label>`
               : `<div style="font-size:10.5px; color:#86efac;">💡 新手秘籍：写入编码器后，角色词会自动插在【触发词】和【动作光影场景】正中间，绝不串戏！</div>`
           }
+          <div style="display:flex; flex-direction:column; gap:5px; margin-top:3px; padding-top:5px; border-top:1px dashed rgba(244,114,182,0.32);">
+            <div style="display:flex; align-items:center; gap:5px;">
+              <span style="font-size:11px; color:#f9a8d4; white-space:nowrap;">🎲 无限抽穿搭</span>
+              <select class="rslg-select" style="flex:1; padding:3px 7px; font-size:11px;" data-g="vibe-theme-select">
+                ${(gState.vibeThemes.length
+                  ? gState.vibeThemes
+                  : [
+                      { id: "random", icon: "🎲", label: "全类盲盒" },
+                      { id: "daily", icon: "☕", label: "日常系" },
+                      { id: "girlfriend", icon: "💕", label: "女友系" },
+                      { id: "ancient_cn", icon: "🏮", label: "古风系" },
+                    ]
+                )
+                  .map(
+                    (t) =>
+                      `<option value="${esc(t.id)}" ${gState.selectedVibeId === t.id ? "selected" : ""}>${t.icon} ${esc(t.label)}</option>`
+                  )
+                  .join("")}
+              </select>
+              <button type="button" class="rslg-btn rslg-btn-sm" style="border-color:rgba(244,114,182,0.55); color:#fbcfe8; white-space:nowrap;" data-ga="roll-unlimited-outfit" title="按大类由 AI 无上限原创发散新穿搭（无 API 时自动多维组合发散）">🎲 抽一套</button>
+              ${gState.generatedOutfit ? `<button type="button" class="rslg-btn rslg-btn-sm" data-ga="clear-gen-outfit" title="清除抽卡服装">✕</button>` : ""}
+            </div>
+            ${
+              gState.generatedOutfit
+                ? `<div style="font-size:10.5px; color:#fbcfe8; background:rgba(236,72,153,0.12); border:1px solid rgba(244,114,182,0.35); border-radius:6px; padding:4px 7px; line-height:1.4;">
+                     <b>${gState.generatedOutfit.mode === "api_unlimited" ? "✨ AI 无限发散" : "🧩 离线组合发散"} · ${esc(gState.generatedOutfit.title_zh)}</b>${gState.generatedOutfit.palette ? `（${esc(gState.generatedOutfit.palette)}）` : ""}
+                   </div>`
+                : ""
+            }
+            <div style="display:flex; align-items:center; gap:5px;">
+              <span style="font-size:11px; color:#94a3b8; white-space:nowrap;">👗 固定库</span>
+              <select class="rslg-select" style="flex:1; padding:3px 7px; font-size:11px;" data-g="outfit-select">
+                <option value="">不选固定预设（或用上方无限抽卡）</option>
+                ${gState.outfitCategories
+                  .map(
+                    (cat) =>
+                      `<optgroup label="${esc(cat)}">${gState.outfitItems
+                        .filter((o) => o.category === cat)
+                        .map(
+                          (o) =>
+                            `<option value="${esc(o.id)}" ${gState.selectedOutfitId === o.id ? "selected" : ""}>${esc(o.name_zh)}</option>`
+                        )
+                        .join("")}</optgroup>`
+                  )
+                  .join("")}
+              </select>
+            </div>
+          </div>
         </div>
 
         <!-- Block 3: 1:1 Pose/Camera/Lighting/Scene Master Template (Collapsible to keep UI clean!) -->
@@ -1587,10 +1497,16 @@ export async function openStyleGalleryModal(ctx) {
   }
 
   async function loadData(preferId = "") {
-    const [galRes, charRes] = await Promise.all([
+    const [galRes, charRes, outfitRes] = await Promise.all([
       apiGet("/refstyle/gallery/list"),
       gState.builtinItems.length ? Promise.resolve(null) : apiGet("/refstyle/builtin_characters"),
+      gState.outfitItems.length ? Promise.resolve(null) : apiGet("/refstyle/outfits"),
     ]);
+    if (outfitRes && outfitRes.ok) {
+      gState.outfitItems = Array.isArray(outfitRes.items) ? outfitRes.items : [];
+      gState.outfitCategories = Array.isArray(outfitRes.categories) ? outfitRes.categories : [];
+      gState.vibeThemes = Array.isArray(outfitRes.vibe_themes) ? outfitRes.vibe_themes : [];
+    }
     if (galRes && galRes.ok) {
       gState.cards = galRes.cards || [];
       gState.categories = galRes.categories || [];
@@ -1754,6 +1670,216 @@ export async function openStyleGalleryModal(ctx) {
       }
       if (act === "refresh") {
         await loadData(gState.selectedId);
+        return;
+      }
+      if (act === "toggle-only-complete") {
+        gState.onlyCompleteLoras = !gState.onlyCompleteLoras;
+        renderCategories();
+        renderGrid();
+        return;
+      }
+      if (act === "export-pack") {
+        if (!gState.userCount) {
+          showFooterToast("个人收藏走廊目前为空，请先用「⭐ 收藏本地图」添加卡片后再导出分享包。", true);
+          return;
+        }
+        const dlUrl = buildApiUrl("/refstyle/gallery/export_pack");
+        const a = document.createElement("a");
+        a.href = dlUrl;
+        a.download = "RefStyle_Corridor_Pack.refstyle.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        showFooterToast(`📤 正在下载个人风格走廊分享包（共 ${gState.userCount} 套，纯 WebP + 配方，0 密钥/0 权重）！`);
+        return;
+      }
+      if (act === "import-pack-btn") {
+        $g('[data-g="import-pack-file"]')?.click();
+        return;
+      }
+      if (act === "roll-unlimited-outfit") {
+        actEl.disabled = true;
+        actEl.textContent = "🎲 发散中...";
+        try {
+          const ch = getSelectedBuiltinChar();
+          const res = await apiPost("/refstyle/outfits/generate", {
+            theme_id: gState.selectedVibeId || "daily",
+            character_hint: ch ? `${ch.name_zh} (${ch.name_en})` : "",
+            base_model: getSelectedCard()?.base_model || "krea2",
+            avoid_recent: gState.recentOutfits.slice(-10),
+            use_api: true,
+          });
+          if (res?.ok && res.prompt_en) {
+            gState.generatedOutfit = res;
+            gState.selectedOutfitId = "";
+            gState.recentOutfits.push(res.title_zh || res.prompt_en.slice(0, 60));
+            if (gState.recentOutfits.length > 20) gState.recentOutfits.shift();
+            if (gState.charMode === "builtin") {
+              gState.builtinKeepOutfit = false;
+              const gChk = $g('[data-g="char-outfit-global"]');
+              if (gChk) gChk.checked = false;
+            }
+            renderInspector();
+            const modeTag = res.mode === "api_unlimited" ? "✨ AI 无限发散" : "🧩 离线多维组合";
+            showFooterToast(`${modeTag}抽中「${res.title_zh}」（已自动关闭原作服装防串色），可直接写入画布或再抽一套！`);
+          } else {
+            showFooterToast(`❌ 穿搭发散失败：${res?.error || "未知错误"}`, true);
+          }
+        } catch (err) {
+          showFooterToast(`❌ 穿搭发散异常：${err}`, true);
+        } finally {
+          actEl.disabled = false;
+        }
+        return;
+      }
+      if (act === "clear-gen-outfit") {
+        gState.generatedOutfit = null;
+        renderInspector();
+        return;
+      }
+      if (act === "install-missing-lora") {
+        const fn = actEl.dataset.lfn || "";
+        const disp = actEl.dataset.ldisp || fn;
+        const bm = actEl.dataset.lbm || "krea2";
+        if (!fn) return;
+        actEl.disabled = true;
+        actEl.textContent = "🔍 搜C站...";
+        showFooterToast(`🔍 正在 C 站按「${bm}」检索缺失 LoRA：${disp}...`);
+        try {
+          const fRes = await apiPost("/refstyle/gallery/find_missing_lora", {
+            filename: fn,
+            display_name: disp,
+            base_model: bm,
+          });
+          const best = (fRes?.results || [])[0];
+          if (!best || !best.version_id) {
+            actEl.disabled = false;
+            actEl.textContent = "未命中·搜↗";
+            showFooterToast(`⚠️ C 站暂未精确搜到「${disp}」(${bm})，可点右侧「搜 ↗」手动下载。`, true);
+            return;
+          }
+          actEl.textContent = "⬇️ 安装中...";
+          showFooterToast(`⬇️ 找到「${best.name}」(${best.size_mb}MB)，正在安全流式下载并自动入库...`);
+          const dlRes = await apiPost("/refstyle/download_lora", {
+            download_url: best.download_url || "",
+            version_id: Number(best.version_id || 0),
+            model_id: Number(best.model_id || 0),
+            name: best.name || disp,
+            filename: best.filename || fn,
+            civitai_base_model: best.base_model || bm,
+            trained_words: best.trained_words || [],
+            preview_url: (best.preview_urls || [])[0] || "",
+            civitai_url: best.civitai_url || "",
+            category: "style",
+            base_model: bm,
+            auto_enrich_note: true,
+          });
+          if (dlRes?.ok) {
+            gState.cardLoraState = {};
+            await loadData(gState.selectedId);
+            showFooterToast(`✅ 已成功补齐并入库「${best.name}」！当前走廊卡片齐套度已自动刷新！`);
+          } else {
+            actEl.disabled = false;
+            actEl.textContent = "⬇️ 重试补齐";
+            showFooterToast(`❌ 补齐下载失败：${dlRes?.error || "未知错误"}`, true);
+          }
+        } catch (err) {
+          actEl.disabled = false;
+          actEl.textContent = "⬇️ 重试补齐";
+          showFooterToast(`❌ 补齐异常：${err}`, true);
+        }
+        return;
+      }
+      if (act === "gacha-roll") {
+        const pool = getFilteredCards();
+        if (!pool.length) {
+          showFooterToast("当前筛选分类下没有可抽取的风格卡片。", true);
+          return;
+        }
+        const candidates = pool.length > 1 ? pool.filter((c) => c.id !== gState.selectedId) : pool;
+        const picked = candidates[Math.floor(Math.random() * candidates.length)];
+        gState.activeTab = "gallery";
+        gState.selectedId = picked.id;
+        syncActiveTabUI();
+        renderGrid();
+        renderInspector();
+        const el = backdrop.querySelector(`.rslg-card[data-gid="${CSS.escape(picked.id)}"]`);
+        el?.scrollIntoView({ behavior: "smooth", block: "center" });
+        showFooterToast(`🎲 随机抽中「${picked.title}」×「${getActiveCharacterLabel(picked)}」！点下方「🚀 一键写入画布」即可开跑！`);
+        return;
+      }
+      if (act === "toggle-batch") {
+        gState.batchMode = !gState.batchMode;
+        if (!gState.batchMode) gState.batchIds = [];
+        const bToggle = $g('[data-g="batch-toggle-btn"]');
+        if (bToggle) {
+          bToggle.textContent = gState.batchMode ? "🔁 退出轮跑" : "🔁 轮跑";
+          bToggle.style.borderColor = gState.batchMode ? "#38bdf8" : "";
+          bToggle.style.color = gState.batchMode ? "#7dd3fc" : "";
+        }
+        const bRun = $g('[data-g="batch-run-btn"]');
+        if (bRun) {
+          bRun.classList.toggle("rslg-hidden", !gState.batchMode);
+          bRun.textContent = `🔁 批量提交已选风格到 ComfyUI 队列 (${gState.batchIds.length})`;
+        }
+        renderGrid();
+        showFooterToast(
+          gState.batchMode
+            ? "🔁 已进入【队列轮跑模式】：点击左侧多张风格卡片勾选（可先选好角色/换装），再点右下角批量提交 ComfyUI 队列！"
+            : "已退出队列轮跑模式。"
+        );
+        return;
+      }
+      if (act === "run-batch-queue") {
+        if (gState.batchRunning) return;
+        const targetCards = gState.batchIds
+          .map((cid) => gState.cards.find((c) => c.id === cid))
+          .filter(Boolean);
+        if (!targetCards.length) {
+          showFooterToast("请先点击左侧多张风格卡片勾选要轮跑的风格！", true);
+          return;
+        }
+        if (typeof app?.graphToPrompt !== "function") {
+          showFooterToast("当前 ComfyUI 前端不支持 graphToPrompt 批量入队，请逐张点击一键写入。", true);
+          return;
+        }
+        gState.batchRunning = true;
+        actEl.disabled = true;
+        snapshotCanvasState({ app, findPrimaryPositivePromptWidget, findPrimaryResolutionTarget });
+        updateUndoBtn();
+        let queuedOk = 0;
+        try {
+          for (let i = 0; i < targetCards.length; i++) {
+            const card = targetCards[i];
+            showFooterToast(`🔁 正在提交队列 (${i + 1}/${targetCards.length})：${card.title}...`);
+            const loras = ensureCardLoraState(card).filter((l) => l.installed && l.checked);
+            const clearOldCharLoras = gState.charMode === "builtin";
+            const items = loras.map((l) => ({
+              rel_path: l.local_rel_path || l.filename,
+              display_name: l.display_name,
+              strength_model: Number(l.strength),
+              strength_clip: Number(l.strength),
+            }));
+            applyLorasToCanvas(items, true, clearOldCharLoras, true);
+            const finalPrompt = assembleEncoderPrompt(card).trim();
+            if (finalPrompt) writePromptToCanvas(finalPrompt);
+            const ar = getCardAspect(card);
+            const [w, h] = dimsForAspect(ar, gState.arTier);
+            applyResolutionToCanvas(w, h);
+            const pObj = await app.graphToPrompt();
+            const qRes = await apiPost("/prompt", {
+              prompt: pObj.output,
+              extra_data: { extra_pnginfo: { workflow: pObj.workflow } },
+            });
+            if (qRes && !qRes.error) queuedOk++;
+          }
+          showFooterToast(`✅ 批量轮跑已提交 ${queuedOk}/${targetCards.length} 套风格到 ComfyUI 队列（角色已锁定），可在右上角队列查看出图进度！`);
+        } catch (err) {
+          showFooterToast(`⚠️ 批量入队中断（已提交 ${queuedOk} 套）：${err}`, true);
+        } finally {
+          gState.batchRunning = false;
+          actEl.disabled = false;
+        }
         return;
       }
       if (act === "open-char-tab") {
@@ -1965,7 +2091,17 @@ export async function openStyleGalleryModal(ctx) {
     // Gallery card click (Tab 1)
     const cardEl = e.target.closest(".rslg-card[data-gid]");
     if (cardEl) {
-      gState.selectedId = cardEl.dataset.gid;
+      const cid = cardEl.dataset.gid;
+      gState.selectedId = cid;
+      if (gState.batchMode) {
+        const pos = gState.batchIds.indexOf(cid);
+        if (pos >= 0) gState.batchIds.splice(pos, 1);
+        else gState.batchIds.push(cid);
+        const bRun = $g('[data-g="batch-run-btn"]');
+        if (bRun) {
+          bRun.textContent = `🔁 批量提交已选风格到 ComfyUI 队列 (${gState.batchIds.length})`;
+        }
+      }
       renderGrid();
       renderInspector();
     }
@@ -2034,6 +2170,51 @@ export async function openStyleGalleryModal(ctx) {
       const idx = Number(t.dataset.gloraChk);
       const loras = ensureCardLoraState(card);
       if (loras[idx]) loras[idx].checked = Boolean(t.checked);
+      return;
+    }
+    if (t.matches('[data-g="vibe-theme-select"]')) {
+      gState.selectedVibeId = String(t.value || "daily");
+      return;
+    }
+    if (t.matches('[data-g="import-pack-file"]')) {
+      const f = t.files?.[0];
+      t.value = "";
+      if (!f) return;
+      try {
+        const buf = await f.arrayBuffer();
+        const bytes = new Uint8Array(buf);
+        let bin = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) {
+          bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        }
+        const res = await apiPost("/refstyle/gallery/import_pack", { pack_b64: btoa(bin) });
+        if (res?.ok) {
+          gState.activeCategory = "⭐ 我的收藏";
+          await loadData("");
+          showFooterToast(res.message || "📦 导入走廊分享包成功！");
+        } else {
+          showFooterToast(`❌ 导入失败：${res?.error || "未知错误"}`, true);
+        }
+      } catch (err) {
+        showFooterToast(`❌ 读取分享包异常：${err}`, true);
+      }
+      return;
+    }
+    if (t.matches('[data-g="outfit-select"]')) {
+      gState.selectedOutfitId = String(t.value || "");
+      if (gState.selectedOutfitId) gState.generatedOutfit = null;
+      if (gState.selectedOutfitId && gState.charMode === "builtin") {
+        gState.builtinKeepOutfit = false;
+        const gChk = $g('[data-g="char-outfit-global"]');
+        const rChk = $g('[data-g="char-outfit-right"]');
+        if (gChk) gChk.checked = false;
+        if (rChk) rChk.checked = false;
+      }
+      renderInspector();
+      const chosen = getSelectedOutfit();
+      if (chosen) {
+        showFooterToast(`👗 已套用换装「${chosen.name_zh}」（已自动取消原作服装防串色）！`);
+      }
       return;
     }
     if (t.matches('[data-g="char-outfit-global"]') || t.matches('[data-g="char-outfit-right"]')) {

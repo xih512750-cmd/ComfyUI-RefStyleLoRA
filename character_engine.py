@@ -28,6 +28,8 @@ Two-Stage Unbiased Architecture + Zero-Bias Visual-Fact Verification:
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import os
 import re
@@ -141,7 +143,7 @@ _BLIND_CHARACTER_ID_PROMPT = """你是顶级二次元动漫、游戏与虚拟偶
 - **主流日漫 / 轻小说 / 剧场版**：葬送的芙莉莲、鬼灭之刃、咒术回战、海贼王、火影忍者、死神、进击的巨人、电锯人、间谍过家家、孤独摇滚、败犬女主太多了、我推的孩子、新世纪福音战士（EVA）、刀剑神域、Re:从零开始的异世界生活、约会大作战、辉夜大小姐想让我告白、我的青春恋爱物语（春物）、青春猪头少年、无职转生、紫罗兰永恒花园、魔法少女小圆、赛博朋克：边缘行者、名侦探柯南、犬夜叉、机动战士高达、轻音少女、凉宫春日等；
 - **热门国漫 / 影视动画**：凡人修仙传、斗罗大陆、斗破苍穹、完美世界、吞噬星空、刺客伍六七、时光代理人、狐妖小红娘、白蛇/青蛇、哪吒之魔童、雾山五行等。
 
-请仅凭【参考图】本身按以下两步独立考据（最多识别 3 个主要角色，支持识别多人组合/偶像团体/阵营）：
+请同时观察【图1：参考图全图】与【图2：自动裁切的人物主体/面部高清放大特写】（尤其在远景图、全身大片或小图时，务必放大核查【图2】里的发色挑染、瞳孔花纹、耳侧羽翼、发饰、兽耳/光环与衣领徽记），按以下两步独立考据（最多识别 3 个主要角色，支持识别多人组合/偶像团体/阵营）：
 第一步：**先数清人数并客观记录外貌事实**
   - 准确数清画面中有几名主要人物（`person_count`）。
   - 从左到右客观记录每位人物的发色、挑染、发型、发饰（耳机/发夹/蝴蝶结/头饰等）、瞳色、兽耳/翅膀/光环等核心特征到 `visual_summary` 与各人物的 `visual_desc` 中。
@@ -890,16 +892,13 @@ def identify_and_match_characters(
     character_subfolders: str = "",
     provider_override: Optional[str] = None,
     thinking_mode_override: Optional[str] = None,
+    hd_precision_mode: bool = False,
 ) -> Dict[str, Any]:
     """
-    Two-stage unbiased character & group identification + zero-bias visual-fact cross-check:
-      1) Pure blind VLM vision ID (ZERO local LoRA list in vision prompt! Counts all characters,
-         detects groups/factions, and records objective per-character appearance facts).
-      2) Local matching (group-first + individual deduplication via deterministic & text-only LLM,
-         strictly filtered to the selected target base model).
-      1.5) If Stage 1 had NO local hit AND was uncertain / multi-character / alternate-skin,
-         runs pure-text objective visual-fact verification against local metadata with strict
-         anti-forcing rejection rules.
+    Two-stage unbiased character & group identification + dual-image head/body zoom + zero-bias check:
+      1) Pure blind VLM vision ID sending [Full Reference, Character Focus Zoom Crop] (ZERO local LoRA
+         list in vision prompt; crisp zoom boosts distant/full-body character accuracy!).
+      2) Local matching -> Built-in 136 priority -> External imported library -> Civitai direct download links.
     """
     t0 = time.perf_counter()
     local_chars = scan_local_character_loras(
@@ -911,13 +910,18 @@ def identify_and_match_characters(
         cfg = config_manager.load_raw_config()
         user_tm = str(thinking_mode_override or cfg.get("thinking_mode", "high")).strip().lower()
         char_tm = user_tm if user_tm in ("high", "low", "disabled") else "high"
+        focus_crop = style_engine.extract_character_focus_crop(
+            reference_image, target_max=896 if hd_precision_mode else 768
+        )
         raw = civitai_fallback.call_vlm_with_images(
             _BLIND_CHARACTER_ID_PROMPT,
-            [reference_image],
+            [reference_image, focus_crop],
             provider_override=provider_override,
             max_tokens=4096 if char_tm == "high" else 2048,
             timeout=120,
             thinking_mode=char_tm,
+            image_max_side=1536 if hd_precision_mode else 1080,
+            image_quality=92 if hd_precision_mode else 86,
         )
         parsed = civitai_fallback._extract_json_from_text(raw)
     except Exception as e:
@@ -1283,3 +1287,203 @@ def lookup_character_by_name(
         "elapsed_sec": round(time.perf_counter() - t0, 2),
         "report": rep,
     }
+
+
+# ---------------------------------------------------------------------------
+# Loosely-Coupled External Character & Outfit Library Bridge (JSON / CSV / Local Plugins)
+# Built-in 136 characters ALWAYS stay highest priority ("⭐ 精品档")!
+# ---------------------------------------------------------------------------
+
+def _normalize_external_char_record(raw: Dict[str, Any], source_label: str, idx: int) -> Optional[Dict[str, Any]]:
+    name_zh = str(raw.get("name_zh") or raw.get("name") or raw.get("名称") or raw.get("角色") or "").strip()
+    name_en = str(raw.get("name_en") or raw.get("english") or raw.get("英文名") or "").strip()
+    id_anchor = str(raw.get("identity_anchor") or raw.get("prompt") or raw.get("prompt_en") or raw.get("提示词") or raw.get("tags") or "").strip()
+    if not (name_zh or name_en) or not id_anchor:
+        return None
+    outfit_anchor = str(raw.get("outfit_anchor") or raw.get("outfit") or raw.get("服装") or "").strip()
+    fran_zh = str(raw.get("franchise_zh") or raw.get("franchise") or raw.get("series") or raw.get("作品") or "外置扩展库").strip()
+    fran_en = str(raw.get("franchise_en") or "").strip()
+    aliases_raw = raw.get("aliases") or raw.get("别名") or []
+    if isinstance(aliases_raw, str):
+        aliases = [x.strip() for x in re.split(r"[,，;/|]+", aliases_raw) if x.strip()]
+    elif isinstance(aliases_raw, list):
+        aliases = [str(x).strip() for x in aliases_raw if str(x).strip()]
+    else:
+        aliases = []
+    cid = str(raw.get("id") or f"ext_ch_{idx}_{re.sub(r'[^a-zA-Z0-9]+', '_', (name_en or name_zh).lower())[:24]}").strip()
+    danbooru_tag = str(raw.get("danbooru_tag") or name_en.lower().replace(" ", "_")).strip()
+    hair_eye_lock = str(raw.get("hair_eye_lock") or id_anchor[:72]).strip()
+    return {
+        "id": cid,
+        "name_zh": name_zh or name_en,
+        "name_en": name_en or name_zh,
+        "franchise_zh": fran_zh,
+        "franchise_en": fran_en,
+        "group": fran_zh,
+        "fidelity": "external",
+        "fidelity_label": "外置扩展",
+        "danbooru_tag": danbooru_tag,
+        "aliases": list(dict.fromkeys([name_zh, name_en] + aliases)),
+        "identity_anchor": id_anchor,
+        "outfit_anchor": outfit_anchor,
+        "hair_eye_lock": hair_eye_lock,
+        "prompt_with_outfit": f"{id_anchor}, {outfit_anchor}" if outfit_anchor else id_anchor,
+        "prompt_identity_only": id_anchor,
+        "source": source_label,
+    }
+
+
+def load_external_characters() -> Tuple[List[Dict[str, Any]], List[str]]:
+    """
+    Zero-hard-dependency external character bridge:
+      1) Reads user-imported JSON/CSV files from ComfyUI/user/default/ComfyUI-RefStyleLoRA/external_libraries/
+      2) Optionally probes sibling ComfyUI custom_nodes wildcards/character JSONs if present (read-only, silent skip).
+    Deduplicates against Built-in 136 so Built-in curated characters ALWAYS remain priority #1.
+    """
+    lib_dir = config_manager.get_external_library_dir()
+    items: List[Dict[str, Any]] = []
+    sources: List[str] = []
+    seen_keys = set()
+
+    for bc in builtin_characters.BUILTIN_NATIVE_CHARACTERS:
+        for k in (bc.get("name_zh"), bc.get("name_en")):
+            if k:
+                seen_keys.add(str(k).strip().lower())
+
+    def _ingest_file(path: Path, src_tag: str) -> int:
+        added = 0
+        low = path.name.lower()
+        if any(k in low for k in ("outfit", "服装", "cloth")) and "char" not in low and "角色" not in low:
+            return 0
+        try:
+            if path.suffix.lower() == ".json":
+                data = json.loads(path.read_text(encoding="utf-8"))
+                rows = []
+                if isinstance(data, dict) and isinstance(data.get("characters"), list):
+                    rows = data["characters"]
+                elif isinstance(data, list):
+                    rows = data
+                for idx, row in enumerate(rows):
+                    if not isinstance(row, dict):
+                        continue
+                    rec = _normalize_external_char_record(row, src_tag, idx)
+                    if not rec:
+                        continue
+                    k1 = rec["name_zh"].lower()
+                    k2 = rec["name_en"].lower()
+                    if k1 in seen_keys or k2 in seen_keys:
+                        continue
+                    seen_keys.add(k1)
+                    seen_keys.add(k2)
+                    items.append(rec)
+                    added += 1
+            elif path.suffix.lower() == ".csv":
+                text = path.read_text(encoding="utf-8-sig")
+                for idx, row in enumerate(csv.DictReader(io.StringIO(text))):
+                    rec = _normalize_external_char_record(dict(row), src_tag, idx)
+                    if not rec:
+                        continue
+                    k1 = rec["name_zh"].lower()
+                    k2 = rec["name_en"].lower()
+                    if k1 in seen_keys or k2 in seen_keys:
+                        continue
+                    seen_keys.add(k1)
+                    seen_keys.add(k2)
+                    items.append(rec)
+                    added += 1
+        except Exception:
+            return 0
+        return added
+
+    for path in sorted(lib_dir.glob("*")):
+        if path.is_file() and path.suffix.lower() in (".json", ".csv"):
+            n = _ingest_file(path, f"external:{path.name}")
+            if n > 0:
+                sources.append(f"{path.name} ({n})")
+
+    try:
+        custom_nodes_root = config_manager.PLUGIN_DIR.parent
+        for cand_rel in (
+            "ComfyUI-RefStyleLoRA-CharPack/characters.json",
+            "comfyui-character-prompts/characters.json",
+        ):
+            cp = custom_nodes_root / cand_rel
+            if cp.is_file():
+                n = _ingest_file(cp, f"plugin:{cp.parent.name}")
+                if n > 0:
+                    sources.append(f"{cp.parent.name} ({n})")
+    except Exception:
+        pass
+
+    return items, sources
+
+
+def import_external_library_content(
+    filename: str,
+    content_text: str,
+    lib_type: str = "auto",
+) -> Dict[str, Any]:
+    """Validate & persist a user-imported JSON or CSV external character/outfit library."""
+    raw_name = Path(str(filename or "custom_library.json").replace("\\", "/")).name
+    stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", Path(raw_name).stem).strip("_")[:48] or "custom_library"
+    ext = Path(raw_name).suffix.lower()
+    if ext not in (".json", ".csv"):
+        return {"ok": False, "error": "仅支持导入 .json 或 .csv 格式的角色/服装词库文件。"}
+    text = str(content_text or "").strip()
+    if not text:
+        return {"ok": False, "error": "导入文件内容为空。"}
+    if len(text.encode("utf-8")) > 4 * 1024 * 1024:
+        return {"ok": False, "error": "词库文件不能超过 4 MB。"}
+
+    if ext == ".json":
+        try:
+            json.loads(text)
+        except Exception as e:
+            return {"ok": False, "error": f"JSON 格式校验失败：{e}"}
+
+    prefix = ""
+    lt = str(lib_type or "auto").strip().lower()
+    if lt == "outfit" and "outfit" not in stem.lower() and "服装" not in stem:
+        prefix = "outfits_"
+    elif lt == "character" and "char" not in stem.lower() and "角色" not in stem:
+        prefix = "chars_"
+
+    out_path = config_manager.get_external_library_dir() / f"{prefix}{stem}{ext}"
+    out_path.write_text(text, encoding="utf-8")
+
+    ext_chars, _ = load_external_characters()
+    try:
+        from . import outfit_presets
+    except ImportError:
+        import outfit_presets  # type: ignore
+    outfits_info = outfit_presets.list_outfits_for_ui()
+
+    return {
+        "ok": True,
+        "saved_filename": out_path.name,
+        "external_character_count": len(ext_chars),
+        "external_outfit_count": outfits_info["external_count"],
+        "message": f"✅ 已成功导入外置词库「{out_path.name}」（当前外置角色 {len(ext_chars)} 位 · 外置服装 {outfits_info['external_count']} 套）！",
+    }
+
+
+def list_all_characters_for_ui() -> Dict[str, Any]:
+    """Return Built-in 136 curated characters (Priority #1) + external bridged characters."""
+    base = builtin_characters.list_builtin_characters_for_ui()
+    ext_chars, ext_sources = load_external_characters()
+    if not ext_chars:
+        base["external_count"] = 0
+        base["external_sources"] = []
+        return base
+    merged_items = list(base.get("items") or []) + ext_chars
+    franchises = list(base.get("franchises") or [])
+    for c in ext_chars:
+        g = c.get("group") or "外置扩展库"
+        if g not in franchises:
+            franchises.append(g)
+    base["items"] = merged_items
+    base["franchises"] = franchises
+    base["external_count"] = len(ext_chars)
+    base["external_sources"] = ext_sources
+    base["total"] = len(merged_items)
+    return base

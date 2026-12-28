@@ -175,17 +175,20 @@ _STAGE1_SHORTLIST_PROMPT = """你是顶级 AI 绘画美术总监与风格 LoRA �
 _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 LoRA 配方专家。
 请像专业画师拆解参考图一样，深度观察【图1：目标参考图全图】、【图2：参考图局部高清笔触/线稿特写】{sheet_clause}以及下方完整的【本地风格 LoRA 全库清单（共 {num_catalog} 款，编号 L01..L{num_catalog:02d}）】完成分析与 LoRA 终审匹配。
 
+{extra_grounding_block}
+
 请严格按以下两步完成：
-第一步：**六维画风拆解**（完全忽略角色身份、性别、服装与道具，结合【图1 全图】与【图2 高清细节特写】只看画面渲染本身）：
+第一步：**六维画风拆解 + 冲突流派排斥**（完全忽略角色身份、性别、服装与道具，结合【图1 全图】、【图2 特写】与上方客观物理指纹只看画面渲染本身）：
   1. `lighting`（光影）：主光源、逆光/轮廓光、高光溢散/胶片晕染(halation)、极光虹彩色散、丁达尔/霓虹光效等；
   2. `color`（色彩）：色相主调、饱和度、冷暖撞色、明暗通透度与整体色调氛围；
-  3. `brushwork`（笔触）：对照【图2 特写】看清线稿粗细锐度、平涂赛璐璐/轻厚涂/刮刀油画/水彩晕染等绘画技法；
+  3. `brushwork`（笔触）：对照【图2 特写】与物理指纹看清线稿粗细锐度、平涂赛璐璐/轻厚涂/刮刀油画/水彩晕染等绘画技法；
   4. `style`（风格与画风）：二次元/2.5D/复古漫画/商业插画流派，以及最接近的知名画师审美特征；
   5. `shadows`（阴影）：硬边赛璐璐阴影/柔和过渡/强明暗对照(chiaroscuro)、暗部冷暖与层次深度；
-  6. `texture`（材质与质感）：对照【图2 特写】观察湿润水光、金属玻璃折射、复古胶片颗粒、画质精修完成度。
+  6. `texture`（材质与质感）：对照【图2 特写】观察湿润水光、金属玻璃折射、复古胶片颗粒、画质精修完成度；
+  7. `anti_styles`（绝对冲突、必须排斥的画风标签数组，从 `["heavy_impasto","flat_cel","sketch_pencil","3d_cgi","watercolor","dark_gothic","vintage_grain","chibi","pixel_art"]` 中只挑真正与参考图互相抵消的项，避免平涂混入重厚涂或彩色混入素描）。
 
 第二步：**高清复核 + 全库逐项终审（推荐适合就行，不凑数、不拉满）**：
-  - **高清大图核验与防封面偏见并重**：重点对照标有 `[高清图x]` 的候选预览细节（线稿、笔触、光晕）剔除画风其实不搭的假候选；同时牢记许多画师/光影 LoRA 的封面图只展示单一题材（例如极光旧梦封面可能是复古车厢、Film Bloom 封面可能是暗调茶室），务必结合「LoRA 名称、效果说明、训练词与高清预览图」综合对照上面 6 个维度判断！
+  - **高清大图核验与防封面偏见并重**：标有 `[高清图x·基准]` 的候选是同构图同种子标准样图，可直接横向对比笔触/光影；标有 `[高清图x·多图]` 的是多示例对比条；普通封面则请结合「LoRA 名称、效果说明、训练词与高清预览图」综合对照 6 个维度判断！若上方给出相似历史实战标准答案，可参考其真实权重与叠层思路，但仍以当前参考图视觉为准。
   - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**；未标 `[高清图x]` 但名称/说明极契合的也可入选）。
   - {slot_instruction}
   - `base_medium`（次元基底）常规选 0–1 款；**但特种跨次元/实拍融合类（如 `Anime in Real / 二次元融入真实实拍 / in_real`）属于核心破壁媒介：只要参考图呈现「2D 动漫角色置身真实实拍背景/35mm摄影实景」，必须首要必选该款 LoRA，绝不可因同时选了平涂线稿（如 `linanime` / `Flat`）或画师 LoRA 而遗漏，允许与 1 款平涂线稿基底叠加！**
@@ -208,6 +211,7 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
     "shadows": "一句话精准总结阴影软硬与明暗对比",
     "texture": "一句话精准总结材质反光与画质质感"
   }},
+  "anti_styles": ["heavy_impasto"],
   "local_coverage": 85,
   "need_civitai": false,
   "missing_aspects": "",
@@ -218,6 +222,56 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
   "specific_terms": ["term3", "term4"],
   "style_prompt": "concise English pure style tags"
 }}"""
+
+_STAGE3_HD_TIEBREAK_PROMPT = """你是顶级 AI 绘画美术总监，现在进入【超清精审 · Top {top_n} 1v1 极高清决胜复核】。
+【图1】为目标参考图全图，【图2】为目标参考图 48% 高清笔触特写，随后【图3..图{last_img_idx}】依次为初审选出的 {top_n} 款核心候选 LoRA 的独立 512px 极高清样图（编号分别为 T1..T{top_n}）。
+
+请逐张放大切片对比笔触、线稿粗细、阴影硬度和光影质感，做最终精准微调：
+- 若某款候选在极高清下明显比想象中更契合，可微调权重（0.25–0.85）；
+- 若某款候选在极高清下暴露出线稿粗细或渲染媒介不搭，请果断将其 `keep` 设为 `false` 剔除；
+- 不要凭空捏造列表外的新编号。
+
+【当前待决胜候选清单】：
+{top_list}
+
+请只返回合法 JSON：
+{{
+  "verdict": "一句话说明极高清决胜的微调结论",
+  "adjustments": [
+    {{"id": "T1", "keep": true, "weight": 0.60, "reason": "极高清核验笔触与线稿完全契合"}}
+  ]
+}}"""
+
+_ANTI_STYLE_CONFLICT_MAP: Dict[str, Tuple[str, ...]] = {
+    "heavy_impasto": ("impasto", "厚涂", "刮刀", "oil painting", "油画"),
+    "flat_cel": ("flat cel", "纯平涂", "极简平涂", "cel-shaded"),
+    "sketch_pencil": ("sketch", "素描", "铅笔", "manga_sketch", "黑白草图", "charcoal"),
+    "3d_cgi": ("3d render", "cgi", "unreal", "blender 3d"),
+    "watercolor": ("watercolor", "水彩", "水墨晕染"),
+    "dark_gothic": ("dark gothic", "暗黑哥特", "horror"),
+    "vintage_grain": ("vhs", "crt", "retro 80s", "复古噪点"),
+    "chibi": ("chibi", "q版", "super-deformed"),
+    "pixel_art": ("pixel art", "像素"),
+}
+
+
+def _matches_anti_style(cand: Dict[str, Any], anti_styles: Sequence[str]) -> Optional[str]:
+    """Return conflicting anti_style tag if candidate clearly belongs to a rejected conflicting style."""
+    if not anti_styles:
+        return None
+    slot = str(cand.get("slot") or "")
+    # Never block subtle enhancer_fx or special hybrid/lens mediums like in_real / fisheye
+    hay = f"{cand.get('filename', '')} {cand.get('display_name', '')} {cand.get('style_note', '')}".lower()
+    if slot == "enhancer_fx" or any(k in hay for k in ("in_real", "in real", "融入真实", "fisheye", "鱼眼")):
+        return None
+    for tag in anti_styles:
+        t = str(tag or "").strip().lower()
+        kws = _ANTI_STYLE_CONFLICT_MAP.get(t)
+        if not kws:
+            continue
+        if any(kw in hay for kw in kws):
+            return t
+    return None
 
 _AUTO_NOTE_VISUAL_PROMPT = """你是专业 AI 绘画 LoRA 风格档案整理师。
 请仔细观察这张高清 LoRA 预览拼图（每格左上角标有 `[N1]..[N{count}]`）以及下方对应的名称/槽位/触发词/训练词清单，为每一款 LoRA 写一句**极其凝练精准的中文画风效果档案（30–65字）**。
@@ -1106,6 +1160,7 @@ def hybrid_rerank_local_with_vlm(
     coverage_threshold_mode: str = "auto",
     coverage_threshold: int = 65,
     base_model_id: str = "krea2",
+    hd_precision_mode: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     High-Accuracy Online Visual Style Review (v1.5.0):
@@ -1147,7 +1202,41 @@ def hybrid_rerank_local_with_vlm(
             updated_empty["trigger_prompt"] = kw_info["style_prompt"]
         return updated_empty, kw_info
 
-    ref_detail = style_engine.extract_reference_detail_crop(reference_image, crop_frac=0.48, target_max=768)
+    ref_physics = style_engine.compute_visual_physics_metrics(reference_image)
+    fewshot_cases: List[Dict[str, Any]] = []
+    fewshot_block = ""
+    constraints_block = ""
+    sweetspots_map: Dict[str, Dict[str, Any]] = {}
+    cand_fns = [str(c.get("filename") or "") for c in catalog]
+    try:
+        from . import memory_engine as _me
+        fewshot_cases = _me.retrieve_fewshot_cases(reference_image, base_model=base_model_id, top_k=3)
+        fewshot_block = _me.format_fewshot_prompt_block(fewshot_cases)
+        constraints_block = _me.format_constraints_prompt_block(base_model=base_model_id, candidate_filenames=cand_fns)
+        sweetspots_map = _me.compute_sweetspot_weights(base_model_id)
+    except Exception:
+        try:
+            import memory_engine as _me  # type: ignore
+            fewshot_cases = _me.retrieve_fewshot_cases(reference_image, base_model=base_model_id, top_k=3)
+            fewshot_block = _me.format_fewshot_prompt_block(fewshot_cases)
+            constraints_block = _me.format_constraints_prompt_block(base_model=base_model_id, candidate_filenames=cand_fns)
+            sweetspots_map = _me.compute_sweetspot_weights(base_model_id)
+        except Exception:
+            fewshot_cases = []
+            fewshot_block = ""
+            constraints_block = ""
+            sweetspots_map = {}
+
+    extra_grounding_parts = [ref_physics["summary_zh"]]
+    if fewshot_block:
+        extra_grounding_parts.append(fewshot_block)
+    if constraints_block:
+        extra_grounding_parts.append(constraints_block)
+    extra_grounding_block = "\n\n".join(extra_grounding_parts)
+
+    ref_detail = style_engine.extract_reference_detail_crop(
+        reference_image, crop_frac=0.48, target_max=896 if hd_precision_mode else 768
+    )
     previewed_all = [c for c in catalog if c.get("has_preview")]
     fallback_top9 = [c for c in (local_result.get("top_candidates") or previewed_all) if c.get("has_preview")][:9]
 
@@ -1159,10 +1248,14 @@ def hybrid_rerank_local_with_vlm(
     if len(previewed_all) > 9:
         try:
             s1_lines = _format_catalog_lines(catalog)
-            s1_prompt = _STAGE1_SHORTLIST_PROMPT.format(
-                num_catalog=len(catalog),
-                shortlist_max=9,
-                cand_list="\n".join(s1_lines),
+            s1_prompt = (
+                _STAGE1_SHORTLIST_PROMPT.format(
+                    num_catalog=len(catalog),
+                    shortlist_max=9,
+                    cand_list="\n".join(s1_lines),
+                )
+                + "\n\n"
+                + extra_grounding_block
             )
             s1_raw = call_vlm_with_images(
                 s1_prompt,
@@ -1171,8 +1264,8 @@ def hybrid_rerank_local_with_vlm(
                 max_tokens=1024,
                 timeout=60,
                 thinking_mode="disabled",
-                image_max_side=960,
-                image_quality=85,
+                image_max_side=1152 if hd_precision_mode else 960,
+                image_quality=88 if hd_precision_mode else 85,
             )
             s1_parsed = _extract_json_from_text(s1_raw)
             stage1_cue = str(s1_parsed.get("style_cue") or "").strip()
@@ -1206,12 +1299,17 @@ def hybrid_rerank_local_with_vlm(
     if not hd_candidates:
         hd_candidates = previewed_all[:9] if len(previewed_all) <= 9 else fallback_top9
 
-    # --- Stage 2: HD 3x3 Visual Final Review (360x360 tiles + detail crop + full catalog) ---
+    # --- Stage 2: HD 3x3 Visual Final Review (360x360 multi-sample/benchmark tiles + detail crop + full catalog) ---
     images_to_send: List[Image.Image] = [reference_image, ref_detail]
     tile_by_idx: Dict[int, int] = {}
+    prof_name_eff = str(local_result.get("profile_name") or "")
     if hd_candidates:
         hd_sheet = style_engine.render_hd_candidate_sheet(
-            hd_candidates, max_items=9, tile_size=360, tile_prefix="高清图"
+            hd_candidates,
+            max_items=9,
+            tile_size=400 if hd_precision_mode else 360,
+            tile_prefix="高清图",
+            profile_name=prof_name_eff,
         )
         images_to_send.append(hd_sheet)
         tile_by_idx = {c["index"]: ti for ti, c in enumerate(hd_candidates, 1)}
@@ -1233,6 +1331,7 @@ def hybrid_rerank_local_with_vlm(
     prompt = _HYBRID_RERANK_PROMPT.format(
         max_loras=max_loras,
         sheet_clause=sheet_clause,
+        extra_grounding_block=extra_grounding_block,
         num_catalog=len(catalog),
         slot_instruction=slot_inst,
         max_single=round(max_single_weight, 2),
@@ -1246,10 +1345,12 @@ def hybrid_rerank_local_with_vlm(
         provider_override=provider_override,
         max_tokens=8192,
         timeout=120,
-        image_max_side=1280,
-        image_quality=88,
+        image_max_side=1536 if hd_precision_mode else 1280,
+        image_quality=92 if hd_precision_mode else 88,
     )
     parsed = _extract_json_from_text(raw)
+
+    anti_styles = [str(x).strip().lower() for x in (parsed.get("anti_styles") or []) if str(x).strip()]
 
     broad = [str(x).strip() for x in (parsed.get("broad_tags") or []) if str(x).strip()][:3]
     specific = [str(x).strip() for x in (parsed.get("specific_terms") or []) if str(x).strip()][:3]
@@ -1302,6 +1403,10 @@ def hybrid_rerank_local_with_vlm(
         fam = c.get("family") or style_engine.extract_family_key(c.get("filename", ""))
         if fam and fam in used_families:
             continue
+        # Hard anti-style conflict guard (prevents e.g. heavy_impasto clashing with flat_cel)
+        conflict_tag = _matches_anti_style(c, anti_styles)
+        if conflict_tag is not None and len(vlm_picks) > 1:
+            continue
         is_special_med = _is_special_medium_lora(c)
         # Allow special hybrid/lens mediums (e.g. Anime in Real / Fisheye) to stack cleanly with 1 regular base_medium (e.g. linanime)
         if slot == "base_medium" and not is_special_med and base_medium_regular_used:
@@ -1322,6 +1427,7 @@ def hybrid_rerank_local_with_vlm(
             used_families.add(fam)
         if slot == "enhancer_fx":
             enhancer_count += 1
+        ss_info = sweetspots_map.get(str(c.get("filename") or "").lower())
         new_matches.append({
             "index": c["index"],
             "rel_path": c["rel_path"],
@@ -1331,6 +1437,8 @@ def hybrid_rerank_local_with_vlm(
             "slot_label": c["slot_label"],
             "strength_model": round(max(w, float(min_weight)), 2),
             "strength_clip": 0.0,
+            "sweetspot_range": ss_info["range_str"] if ss_info else "",
+            "sweetspot_avg": ss_info["avg"] if ss_info else None,
             "tone_similarity": c.get("tone_similarity", 0.5),
             "triggers": c.get("triggers") or [],
             "civitai_url": c.get("civitai_url"),
@@ -1340,6 +1448,66 @@ def hybrid_rerank_local_with_vlm(
         })
         if len(new_matches) >= max_loras:
             break
+
+    # --- Optional Stage 3 (HD Precision Mode): Top-3 1v1 High-Res Tie-Breaker ---
+    hd_tiebreak_used = False
+    if hd_precision_mode and len(new_matches) >= 2:
+        try:
+            top_previewed = [m for m in new_matches if m.get("preview_paths")][:3]
+            if len(top_previewed) >= 2:
+                tb_imgs: List[Image.Image] = [reference_image, ref_detail]
+                tb_lines: List[str] = []
+                for ti, m in enumerate(top_previewed, 1):
+                    tile_im, _ = style_engine._load_multi_sample_tile_pil(m.get("preview_paths") or [], (512, 512))
+                    tb_imgs.append(tile_im)
+                    tb_lines.append(
+                        f"T{ti} | {m['display_name']} ({m['filename']}) | 槽位:{m['slot_label']} | 初审权重:{m['strength_model']:.2f} | 理由:{m.get('vlm_reason', '')}"
+                    )
+                tb_prompt = _STAGE3_HD_TIEBREAK_PROMPT.format(
+                    top_n=len(top_previewed),
+                    last_img_idx=2 + len(top_previewed),
+                    top_list="\n".join(tb_lines),
+                )
+                tb_raw = call_vlm_with_images(
+                    tb_prompt,
+                    tb_imgs,
+                    provider_override=provider_override,
+                    max_tokens=1024,
+                    timeout=60,
+                    thinking_mode="disabled",
+                    image_max_side=1280,
+                    image_quality=90,
+                )
+                tb_parsed = _extract_json_from_text(tb_raw)
+                adjs = tb_parsed.get("adjustments") or []
+                if isinstance(adjs, list) and adjs:
+                    drop_fns = set()
+                    for adj in adjs:
+                        if not isinstance(adj, dict):
+                            continue
+                        m_tid = re.search(r"\d+", str(adj.get("id") or ""))
+                        if not m_tid:
+                            continue
+                        t1 = int(m_tid.group(0))
+                        if not (1 <= t1 <= len(top_previewed)):
+                            continue
+                        target_m = top_previewed[t1 - 1]
+                        if adj.get("keep") is False and len(new_matches) - len(drop_fns) > 1:
+                            drop_fns.add(target_m["filename"])
+                        else:
+                            try:
+                                nw = round(min(max(float(adj.get("weight", target_m["strength_model"])), float(min_weight)), float(max_single_weight)), 2)
+                                target_m["strength_model"] = nw
+                            except Exception:
+                                pass
+                            if adj.get("reason"):
+                                target_m["vlm_reason"] = f"🔬超清决胜：{str(adj['reason']).strip()}"
+                    if drop_fns:
+                        new_matches = [m for m in new_matches if m["filename"] not in drop_fns]
+                    hd_tiebreak_used = True
+                    pipeline_mode = "three_stage_hd_precision"
+        except Exception:
+            pass
 
     need_civitai, coverage_policy = compute_adaptive_coverage_decision(
         coverage=coverage,
@@ -1357,11 +1525,18 @@ def hybrid_rerank_local_with_vlm(
     updated["fit_score"] = round(coverage / 100.0, 3)
     updated["coverage_policy"] = coverage_policy
     updated["needs_fallback"] = need_civitai
+    updated["physics_metrics"] = {k: v for k, v in ref_physics.items() if k != "summary_zh"}
+    updated["anti_styles"] = anti_styles
+    updated["fewshot_count"] = len(fewshot_cases)
     updated["review_pipeline"] = {
         "mode": pipeline_mode,
         "hd_tiles": len(hd_candidates),
         "catalog_total": len(catalog),
         "used_detail_crop": True,
+        "used_physics": True,
+        "fewshot_cases": len(fewshot_cases),
+        "hd_precision_mode": bool(hd_precision_mode),
+        "hd_tiebreak_used": hd_tiebreak_used,
     }
     if style_analysis:
         updated["style_analysis"] = style_analysis
@@ -2258,6 +2433,87 @@ def reconcile_civitai_with_local_library(
     return new_local, new_civ
 
 
+def run_deferred_civitai_search(
+    reference_image: Image.Image,
+    *,
+    keywords: Sequence[str],
+    existing_local_matches: Sequence[Dict[str, Any]],
+    profile_name: str = "default_style",
+    base_model: str = "krea2",
+    custom_base_model: str = "",
+    style_prompt: str = "",
+    max_loras: int = 8,
+    max_single_weight: float = 1.00,
+    max_total_weight: float = 3.50,
+    clip_weight_ratio: float = 0.6,
+    provider_override: Optional[str] = None,
+) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """Run Civitai concurrent search + 3x3 VLM ranking + local 5-way recall asynchronously without blocking main match."""
+    base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
+    civ_base = str(base_spec.get("civitai_base") or "All")
+    civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
+    base_disp = str(base_spec.get("display_name") or civ_base)
+    kws = [str(k).strip() for k in (keywords or []) if str(k).strip()][:4]
+    extra_links = build_platform_search_links(kws, base_spec)
+    temp_local: Dict[str, Any] = {
+        "profile_name": profile_name,
+        "base_model": base_spec["id"],
+        "matches": list(existing_local_matches or []),
+        "trigger_prompt": "",
+        "report": "",
+    }
+    if not kws:
+        return temp_local, {
+            "ok": True,
+            "triggered": True,
+            "base_model": base_disp,
+            "style_prompt": style_prompt,
+            "results": [],
+            "search_links": extra_links,
+            "report": f"本地暂无足够的 {base_disp} 风格 LoRA，可通过下方平台直链检索补充。",
+        }
+    try:
+        civitai_res = search_and_rerank_civitai(
+            reference_image,
+            keywords=kws,
+            base_model=civ_base,
+            top_k=5,
+            style_prompt=style_prompt,
+            base_models_list=civ_bases,
+            existing_local_matches=list(existing_local_matches or []),
+            provider_override=provider_override,
+            use_vlm_rerank=True,
+        )
+        civitai_res["triggered"] = True
+        civitai_res["deferred"] = False
+        civitai_res["base_model"] = base_disp
+        civitai_res["search_links"] = extra_links
+        if base_spec.get("extra_search_platforms"):
+            civitai_res["platform_note"] = (
+                f"已严格锁定「{base_disp}」底模检索（绝不混入 Krea 2 / SDXL / Illustrious 不兼容模型）；也可点下方 HuggingFace / LiblibAI 补充搜索。"
+            )
+        reconciled_local, civitai_res = reconcile_civitai_with_local_library(
+            temp_local,
+            civitai_res,
+            max_loras=max_loras,
+            max_single_weight=max_single_weight,
+            max_total_weight=max_total_weight,
+            clip_weight_ratio=clip_weight_ratio,
+        )
+        return reconciled_local, civitai_res
+    except Exception as e:
+        return temp_local, {
+            "ok": False,
+            "triggered": True,
+            "deferred": False,
+            "base_model": base_disp,
+            "style_prompt": style_prompt,
+            "results": [],
+            "search_links": extra_links,
+            "report": f"【C 站检索异常】{_sanitize_error_msg(str(e))}（仍可点下方 HuggingFace / LiblibAI / Civitai 链接直接搜索）",
+        }
+
+
 def run_online_pipeline(
     reference_image: Image.Image,
     local_result: Dict[str, Any],
@@ -2275,6 +2531,8 @@ def run_online_pipeline(
     custom_base_model: str = "",
     coverage_threshold_mode: str = "auto",
     coverage_threshold: int = 65,
+    hd_precision_mode: bool = False,
+    defer_civitai: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """
     Primary Online-First Visual Review + Multi-Base-Model Output Pipeline:
@@ -2355,6 +2613,7 @@ def run_online_pipeline(
             coverage_threshold_mode=coverage_threshold_mode,
             coverage_threshold=coverage_threshold,
             base_model_id=str(base_spec.get("id") or "krea2"),
+            hd_precision_mode=hd_precision_mode,
         )
     except Exception as e:
         vlm_warning = _sanitize_error_msg(str(e))
@@ -2396,6 +2655,19 @@ def run_online_pipeline(
             "results": [],
             "search_links": extra_links,
             "report": f"本地暂无足够的 {base_disp} 风格 LoRA，可通过下方平台直链检索补充。",
+        }
+
+    if defer_civitai:
+        return updated_local, {
+            "ok": True,
+            "triggered": True,
+            "deferred": True,
+            "base_model": base_disp,
+            "keywords": keywords,
+            "style_prompt": style_prompt,
+            "results": [],
+            "search_links": extra_links,
+            "report": f"⚡ 本地结果已抢先呈现！正在后台异步检索 C 站「{base_disp}」精选榜单（不阻塞当前操作）...",
         }
 
     try:

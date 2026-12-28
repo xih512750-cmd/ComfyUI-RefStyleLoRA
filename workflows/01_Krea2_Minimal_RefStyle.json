@@ -1,0 +1,173 @@
+{
+  "last_node_id": 10,
+  "last_link_id": 11,
+  "nodes": [
+    {
+      "id": 1,
+      "type": "UNETLoader",
+      "pos": [40, 80],
+      "size": [320, 82],
+      "flags": {},
+      "order": 0,
+      "mode": 0,
+      "outputs": [{"name": "MODEL", "type": "MODEL", "links": [1], "slot_index": 0}],
+      "title": "1. 选择你的 Krea 2 底模 (UNET)",
+      "properties": {"Node name for S&R": "UNETLoader"},
+      "widgets_values": ["krea2_turbo_fp8_scaled.safetensors", "default"]
+    },
+    {
+      "id": 2,
+      "type": "CLIPLoader",
+      "pos": [40, 210],
+      "size": [320, 106],
+      "flags": {},
+      "order": 1,
+      "mode": 0,
+      "outputs": [{"name": "CLIP", "type": "CLIP", "links": [2], "slot_index": 0}],
+      "title": "2. 选择 Krea 2 文本编码器 (type=krea2)",
+      "properties": {"Node name for S&R": "CLIPLoader"},
+      "widgets_values": ["qwen3vl_4b_fp8_scaled.safetensors", "krea2", "default"]
+    },
+    {
+      "id": 3,
+      "type": "VAELoader",
+      "pos": [40, 360],
+      "size": [320, 58],
+      "flags": {},
+      "order": 2,
+      "mode": 0,
+      "outputs": [{"name": "VAE", "type": "VAE", "links": [10], "slot_index": 0}],
+      "title": "3. 选择 VAE",
+      "properties": {"Node name for S&R": "VAELoader"},
+      "widgets_values": ["qwen_image_vae.safetensors"]
+    },
+    {
+      "id": 4,
+      "type": "LoraLoader",
+      "pos": [410, 80],
+      "size": [320, 126],
+      "flags": {},
+      "order": 3,
+      "mode": 0,
+      "inputs": [
+        {"name": "model", "type": "MODEL", "link": 1},
+        {"name": "clip", "type": "CLIP", "link": 2}
+      ],
+      "outputs": [
+        {"name": "MODEL", "type": "MODEL", "links": [3], "slot_index": 0},
+        {"name": "CLIP", "type": "CLIP", "links": [4, 5], "slot_index": 1}
+      ],
+      "title": "4. LoRA 加载器（RefStyle 自动联动写入）",
+      "properties": {"Node name for S&R": "LoraLoader"},
+      "widgets_values": ["None", 0.0, 0.0]
+    },
+    {
+      "id": 5,
+      "type": "CLIPTextEncode",
+      "pos": [410, 260],
+      "size": [380, 140],
+      "flags": {},
+      "order": 4,
+      "mode": 0,
+      "inputs": [{"name": "clip", "type": "CLIP", "link": 4}],
+      "outputs": [{"name": "CONDITIONING", "type": "CONDITIONING", "links": [6], "slot_index": 0}],
+      "title": "正面提示词（RefStyle 侧边栏/走廊自动写入）",
+      "properties": {"Node name for S&R": "CLIPTextEncode"},
+      "widgets_values": ["1girl, solo, upper body portrait standing by a sunlit window at golden hour, detailed hair, warm atmospheric rim lighting"]
+    },
+    {
+      "id": 6,
+      "type": "CLIPTextEncode",
+      "pos": [410, 440],
+      "size": [380, 96],
+      "flags": {},
+      "order": 5,
+      "mode": 0,
+      "inputs": [{"name": "clip", "type": "CLIP", "link": 5}],
+      "outputs": [{"name": "CONDITIONING", "type": "CONDITIONING", "links": [7], "slot_index": 0}],
+      "title": "负面提示词",
+      "properties": {"Node name for S&R": "CLIPTextEncode"},
+      "widgets_values": ["lowres, bad anatomy, watermark, blurry, text"]
+    },
+    {
+      "id": 7,
+      "type": "EmptyLatentImage",
+      "pos": [410, 580],
+      "size": [320, 106],
+      "flags": {},
+      "order": 6,
+      "mode": 0,
+      "outputs": [{"name": "LATENT", "type": "LATENT", "links": [8], "slot_index": 0}],
+      "title": "画幅分辨率（RefStyle 自动联动改写）",
+      "properties": {"Node name for S&R": "EmptyLatentImage"},
+      "widgets_values": [832, 1248, 1]
+    },
+    {
+      "id": 8,
+      "type": "KSampler",
+      "pos": [840, 140],
+      "size": [315, 262],
+      "flags": {},
+      "order": 7,
+      "mode": 0,
+      "inputs": [
+        {"name": "model", "type": "MODEL", "link": 3},
+        {"name": "positive", "type": "CONDITIONING", "link": 6},
+        {"name": "negative", "type": "CONDITIONING", "link": 7},
+        {"name": "latent_image", "type": "LATENT", "link": 8}
+      ],
+      "outputs": [{"name": "LATENT", "type": "LATENT", "links": [9], "slot_index": 0}],
+      "title": "采样器（Krea 2 推荐 12-20 步 · CFG 1.0-3.5）",
+      "properties": {"Node name for S&R": "KSampler"},
+      "widgets_values": [20261228, "randomize", 15, 1.0, "euler", "simple", 1.0]
+    },
+    {
+      "id": 9,
+      "type": "VAEDecode",
+      "pos": [1200, 140],
+      "size": [210, 46],
+      "flags": {},
+      "order": 8,
+      "mode": 0,
+      "inputs": [
+        {"name": "samples", "type": "LATENT", "link": 9},
+        {"name": "vae", "type": "VAE", "link": 10}
+      ],
+      "outputs": [{"name": "IMAGE", "type": "IMAGE", "links": [11], "slot_index": 0}],
+      "properties": {"Node name for S&R": "VAEDecode"}
+    },
+    {
+      "id": 10,
+      "type": "SaveImage",
+      "pos": [1200, 240],
+      "size": [320, 320],
+      "flags": {},
+      "order": 9,
+      "mode": 0,
+      "inputs": [{"name": "images", "type": "IMAGE", "link": 11}],
+      "title": "输出成图",
+      "properties": {"Node name for S&R": "SaveImage"},
+      "widgets_values": ["RefStyle_Krea2"]
+    }
+  ],
+  "links": [
+    [1, 1, 0, 4, 0, "MODEL"],
+    [2, 2, 0, 4, 1, "CLIP"],
+    [3, 4, 0, 8, 0, "MODEL"],
+    [4, 4, 1, 5, 0, "CLIP"],
+    [5, 4, 1, 6, 0, "CLIP"],
+    [6, 5, 0, 8, 1, "CONDITIONING"],
+    [7, 6, 0, 8, 2, "CONDITIONING"],
+    [8, 7, 0, 8, 3, "LATENT"],
+    [9, 8, 0, 9, 0, "LATENT"],
+    [10, 3, 0, 9, 1, "VAE"],
+    [11, 9, 0, 10, 0, "IMAGE"]
+  ],
+  "groups": [],
+  "config": {},
+  "extra": {
+    "provenance_id": "e8478709cbd04b662557c67d",
+    "note": "Minimal zero-dependency Krea 2 starter workflow for ComfyUI-RefStyleLoRA. Multi-LoRA users may replace node #4 with Power Lora Loader (rgthree)."
+  },
+  "version": 0.4
+}

@@ -555,7 +555,12 @@ def _discover_preview_images(lora_path: Path, st_meta: Dict[str, Any]) -> Tuple[
             low = child.name.lower()
             if not low.endswith(IMAGE_EXTS):
                 continue
-            if child.name.startswith(f"{stem}.preview_") or child.name.startswith(f"{stem}.calib_"):
+            if (
+                child.name.startswith(f"{stem}.preview_")
+                or child.name.startswith(f"{stem}.preview.")
+                or child.name.startswith(f"{stem}.calib_")
+                or child.name.startswith(f"{stem}_0")
+            ):
                 candidate_paths.append(child)
     except Exception:
         pass
@@ -578,7 +583,7 @@ def _discover_preview_images(lora_path: Path, st_meta: Dict[str, Any]) -> Tuple[
             im = Image.open(io.BytesIO(raw)).convert("RGB")
             images.append(im)
             used_paths.append(str(cp))
-            if len(images) >= 2:
+            if len(images) >= 3:
                 break
         except Exception:
             continue
@@ -1627,6 +1632,214 @@ def _load_ui_font(size: int) -> ImageFont.ImageFont:
     return ImageFont.load_default()
 
 
+def _load_multi_sample_tile_pil(
+    preview_paths: Sequence[str],
+    size: Tuple[int, int],
+    benchmark_path: Optional[str] = None,
+) -> Tuple[Image.Image, str]:
+    """
+    Build a theme-unbiased candidate tile:
+      - Priority 1: Standardized Same-Prompt/Same-Seed Benchmark Cover (alone or side-by-side with cover -> '[基准]')
+      - Priority 2: Multi-Sample Strip when 2-3 distinct preview images exist ('[多图]')
+      - Priority 3: Standard single cover ('')
+    """
+    tw, th = size
+    real_pils: List[Image.Image] = []
+    used_bench = False
+
+    if benchmark_path and os.path.isfile(benchmark_path):
+        try:
+            real_pils.append(Image.open(benchmark_path).convert("RGB"))
+            used_bench = True
+        except Exception:
+            pass
+
+    for p in preview_paths:
+        if not p or str(p).startswith("<"):
+            continue
+        if benchmark_path and os.path.abspath(str(p)) == os.path.abspath(str(benchmark_path)):
+            continue
+        if os.path.isfile(p):
+            try:
+                real_pils.append(Image.open(p).convert("RGB"))
+                if len(real_pils) >= (2 if used_bench else 3):
+                    break
+            except Exception:
+                continue
+
+    if not real_pils:
+        placeholder = Image.new("RGB", size, (36, 40, 52))
+        draw = ImageDraw.Draw(placeholder)
+        draw.text((12, th // 2 - 8), "No Preview", fill=(160, 170, 190))
+        return placeholder, ""
+
+    if len(real_pils) == 1:
+        return _fit_cover(real_pils[0], size), ("基准" if used_bench else "")
+
+    canvas = Image.new("RGB", size, (16, 20, 30))
+    gap = 2
+    if len(real_pils) == 2:
+        w1 = (tw - gap) // 2
+        w2 = tw - gap - w1
+        canvas.paste(_fit_cover(real_pils[0], (w1, th)), (0, 0))
+        canvas.paste(_fit_cover(real_pils[1], (w2, th)), (w1 + gap, 0))
+    else:
+        # 3 samples: left tall primary + right stacked 2 samples
+        w1 = int(tw * 0.54)
+        w2 = tw - gap - w1
+        h1 = (th - gap) // 2
+        h2 = th - gap - h1
+        canvas.paste(_fit_cover(real_pils[0], (w1, th)), (0, 0))
+        canvas.paste(_fit_cover(real_pils[1], (w2, h1)), (w1 + gap, 0))
+        canvas.paste(_fit_cover(real_pils[2], (w2, h2)), (w1 + gap, h1 + gap))
+    return canvas, ("基准" if used_bench else "多图")
+
+
+def compute_visual_physics_metrics(reference_image: Image.Image) -> Dict[str, Any]:
+    """
+    Fast (<10ms, 0 VRAM) pure-NumPy physical image fingerprint for objective VLM style grounding:
+    measures shadow crushing (chiaroscuro vs high-key), highlight bloom, saturation profile,
+    edge sharpness / cel flatness vs impasto texture, micro-grain, and warm/cool bias.
+    """
+    rgb = reference_image.convert("RGB")
+    arr = np.asarray(rgb.resize((256, 256), Image.Resampling.BILINEAR), dtype=np.float32)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+    luma = 0.299 * r + 0.587 * g + 0.114 * b
+
+    dark_ratio = float(np.mean(luma < 42.0) * 100.0)
+    highlight_clip = float(np.mean(luma > 232.0) * 100.0)
+    luma_mean = float(np.mean(luma))
+    contrast_std = float(np.std(luma))
+
+    cmax = np.maximum(np.maximum(r, g), b)
+    cmin = np.minimum(np.minimum(r, g), b)
+    sat = np.where(cmax > 1e-3, (cmax - cmin) / np.maximum(cmax, 1e-3), 0.0) * 100.0
+    sat_mean = float(np.mean(sat))
+    sat_p90 = float(np.percentile(sat, 90))
+
+    gx = np.abs(np.diff(luma, axis=1, append=luma[:, -1:]))
+    gy = np.abs(np.diff(luma, axis=0, append=luma[-1:, :]))
+    grad = gx + gy
+    edge_density = float(np.mean(grad > 24.0) * 100.0)
+    flatness_ratio = float(np.mean(grad < 4.5) * 100.0)
+
+    # High-pass micro-grain on smooth non-edge regions (distinguishes vintage film grain vs clean digital cel)
+    smooth_mask = grad < 14.0
+    if np.any(smooth_mask):
+        # 3x3 local mean residual
+        pad_l = np.pad(luma, 1, mode="edge")
+        local_avg = (
+            pad_l[:-2, :-2] + pad_l[:-2, 1:-1] + pad_l[:-2, 2:]
+            + pad_l[1:-1, :-2] + pad_l[1:-1, 1:-1] + pad_l[1:-1, 2:]
+            + pad_l[2:, :-2] + pad_l[2:, 1:-1] + pad_l[2:, 2:]
+        ) / 9.0
+        grain_index = float(np.mean(np.abs(luma - local_avg)[smooth_mask]))
+    else:
+        grain_index = 0.0
+
+    warm_cool = float(np.mean(r - b))
+
+    # Build concise Chinese engineering diagnostics
+    tone_tag = (
+        "强暗调/明暗对照(Chiaroscuro)" if dark_ratio >= 34 else
+        "高调通透/明亮系(High-Key)" if (luma_mean >= 168 and dark_ratio <= 8) else
+        "均衡影调"
+    )
+    bloom_tag = "明显高光溢散/逆光泛白" if highlight_clip >= 10 else "克制高光"
+    sat_tag = (
+        "高饱和鲜明" if sat_mean >= 44 else
+        "低饱和电影/冷淡调" if sat_mean <= 22 else
+        "中饱和自然"
+    )
+    surface_tag = (
+        "大面积干净平涂/赛璐璐倾向" if (flatness_ratio >= 52 and grain_index < 2.2) else
+        "强笔触肌理/胶片颗粒倾向" if (grain_index >= 2.8 or flatness_ratio <= 28) else
+        "精修插画/轻厚涂过渡倾向"
+    )
+    temp_tag = "偏暖色调" if warm_cool >= 12 else ("偏冷色调" if warm_cool <= -12 else "冷暖均衡")
+
+    summary_zh = (
+        f"【参考图客观物理指纹（0显存实测，用于防误判笔触与影调）】\n"
+        f"- 影调光影：{tone_tag}（暗部占比 {dark_ratio:.0f}% · 高光溢出 {highlight_clip:.0f}% · 对比度 {contrast_std:.0f} · {bloom_tag}）\n"
+        f"- 色彩温饱：{sat_tag}（均值 {sat_mean:.0f}% / 高彩区 {sat_p90:.0f}% · {temp_tag}）\n"
+        f"- 表面笔触：{surface_tag}（锐利线密度 {edge_density:.1f}% · 平滑区占比 {flatness_ratio:.0f}% · 颗粒度 {grain_index:.2f}）"
+    )
+    return {
+        "dark_ratio_pct": round(dark_ratio, 1),
+        "highlight_clip_pct": round(highlight_clip, 1),
+        "luma_mean": round(luma_mean, 1),
+        "contrast_std": round(contrast_std, 1),
+        "sat_mean": round(sat_mean, 1),
+        "sat_p90": round(sat_p90, 1),
+        "edge_density_pct": round(edge_density, 1),
+        "flatness_ratio_pct": round(flatness_ratio, 1),
+        "grain_index": round(grain_index, 2),
+        "warm_cool_bias": round(warm_cool, 1),
+        "summary_zh": summary_zh,
+    }
+
+
+def extract_character_focus_crop(
+    reference_image: Image.Image,
+    target_max: int = 768,
+) -> Image.Image:
+    """
+    Extract a sharp upper-body / head-focused zoom crop for dual-image blind character ID.
+    Evaluates both medium (42%) and tight distant-subject (28%) high-energy windows so small
+    or full-body characters (hair ornaments, ear wings, halos, pupils) become crystal-clear!
+    """
+    rgb = reference_image.convert("RGB")
+    w, h = rgb.size
+    if min(w, h) < 260:
+        return rgb
+
+    scale = 256.0 / max(w, h)
+    sw, sh = max(32, int(round(w * scale))), max(32, int(round(h * scale)))
+    arr = np.asarray(rgb.resize((sw, sh), Image.Resampling.BILINEAR), dtype=np.float32)
+    gray = 0.299 * arr[:, :, 0] + 0.587 * arr[:, :, 1] + 0.114 * arr[:, :, 2]
+    gx = np.abs(np.diff(gray, axis=1, append=gray[:, -1:]))
+    gy = np.abs(np.diff(gray, axis=0, append=gray[-1:, :]))
+    edge = gx + gy
+    # Highlight local colorful/skin/hair detail saliency over plain sky/grass
+    cmax = np.max(arr, axis=2)
+    cmin = np.min(arr, axis=2)
+    sat = (cmax - cmin) / np.maximum(cmax, 1.0)
+    sal = edge * (0.7 + 0.6 * sat)
+
+    # First locate peak saliency band across a 5x4 grid (favoring upper-middle portrait zone)
+    best_box = (int(w * 0.2), int(h * 0.05), int(w * 0.8), int(h * 0.62))
+    best_score = -1.0
+    for frac, f_bias in ((0.44, 1.05), (0.30, 1.0)):
+        cw = max(180, min(w, int(round(w * frac))))
+        ch = max(180, min(h, int(round(h * frac))))
+        for gx_pos in (0.15, 0.35, 0.50, 0.65, 0.85):
+            for gy_pos, y_bias in ((0.18, 1.22), (0.35, 1.18), (0.55, 1.00)):
+                x0 = int(round((w - cw) * gx_pos))
+                y0 = int(round((h - ch) * gy_pos))
+                x0 = max(0, min(x0, w - cw))
+                y0 = max(0, min(y0, h - ch))
+                sx0, sy0 = max(0, int(x0 * scale)), max(0, int(y0 * scale))
+                sx1, sy1 = max(sx0 + 1, min(sw, int((x0 + cw) * scale))), max(sy0 + 1, min(sh, int((y0 + ch) * scale)))
+                patch = sal[sy0:sy1, sx0:sx1]
+                if patch.size == 0:
+                    continue
+                sc = (float(patch.mean()) + 0.45 * float(np.percentile(patch, 92))) * y_bias * f_bias
+                if sc > best_score:
+                    best_score = sc
+                    best_box = (x0, y0, x0 + cw, y0 + ch)
+
+    crop = rgb.crop(best_box)
+    # Upscale small distant crops gently to 512-768 so VLM sees crisp facial/accessory detail
+    mx = max(crop.size)
+    if mx > target_max:
+        r = target_max / mx
+        crop = crop.resize((max(1, int(crop.width * r)), max(1, int(crop.height * r))), Image.Resampling.LANCZOS)
+    elif mx < 448:
+        r = min(2.0, 512.0 / max(mx, 1))
+        crop = crop.resize((max(1, int(crop.width * r)), max(1, int(crop.height * r))), Image.Resampling.LANCZOS)
+    return crop
+
+
 def _load_first_preview_pil(preview_paths: Sequence[str], size: Tuple[int, int]) -> Image.Image:
     for p in preview_paths:
         if not p or p.startswith("<"):
@@ -1800,11 +2013,12 @@ def render_hd_candidate_sheet(
     max_items: int = 9,
     tile_size: int = 360,
     tile_prefix: str = "高清图",
+    profile_name: str = "",
 ) -> Image.Image:
     """
-    Create a crystal-clear HD visual contact sheet (up to 3x3, 360x360 per tile)
-    so the VLM sees sharp lineart, brushwork texture, lighting bloom, and grain
-    at ~380-400px per tile instead of blurry 210px 4x4 grids.
+    Create a crystal-clear HD visual contact sheet (up to 3x3, 360x360 per tile).
+    Automatically prioritizes standardized Same-Prompt/Same-Seed Benchmark Covers ('[基准]')
+    and Multi-Sample Strips ('[多图]') when multiple previews exist, eliminating single-cover bias!
     """
     items = list(candidates)[:max_items]
     if not items:
@@ -1822,17 +2036,34 @@ def render_hd_candidate_sheet(
     font_main = _load_ui_font(16)
     font_sub = _load_ui_font(13)
 
+    # Lazy import benchmark_engine to avoid circular import at startup
+    bench_resolver = None
+    try:
+        from . import benchmark_engine as _be
+        bench_resolver = _be.resolve_benchmark_path
+    except Exception:
+        try:
+            import benchmark_engine as _be  # type: ignore
+            bench_resolver = _be.resolve_benchmark_path
+        except Exception:
+            bench_resolver = None
+
     for idx, c in enumerate(items):
         r, col = divmod(idx, cols)
         x = pad + col * (tw + pad)
         y = pad + r * (th + lbl_h + pad)
-        tile = _load_first_preview_pil(c.get("preview_paths") or [], (tw, th))
+        b_path = None
+        if bench_resolver is not None:
+            bp = bench_resolver(profile_name or "default_style", str(c.get("filename") or c.get("rel_path") or ""))
+            if bp is not None:
+                b_path = str(bp)
+        tile, mode_tag = _load_multi_sample_tile_pil(c.get("preview_paths") or [], (tw, th), benchmark_path=b_path)
         sheet.paste(tile, (x, y))
-        draw.rectangle([x, y, x + tw, y + th], outline=(120, 150, 210), width=2)
-        badge_txt = f"[{tile_prefix}{idx + 1}]"
+        draw.rectangle([x, y, x + tw, y + th], outline=(251, 191, 36) if mode_tag == "基准" else (120, 150, 210), width=2)
+        badge_txt = f"[{tile_prefix}{idx + 1}" + (f"·{mode_tag}" if mode_tag else "") + "]"
         # High-contrast corner tag inside top-left of tile for effortless VLM visual grounding
-        draw.rectangle([x + 4, y + 4, x + 4 + len(badge_txt) * 11 + 14, y + 30], fill=(14, 18, 28))
-        draw.text((x + 10, y + 7), badge_txt, fill=(125, 211, 252), font=font_main)
+        draw.rectangle([x + 4, y + 4, x + 4 + len(badge_txt) * 11 + 16, y + 30], fill=(14, 18, 28))
+        draw.text((x + 10, y + 7), badge_txt, fill=(253, 224, 71) if mode_tag == "基准" else (125, 211, 252), font=font_main)
         name = str(c.get("display_name") or c.get("filename") or "")[:22]
         draw.text((x + 2, y + th + 4), f"{badge_txt} {name}", fill=(245, 248, 255), font=font_main)
         draw.text((x + 2, y + th + 24), f"{c.get('slot_label', '')}", fill=(160, 210, 255), font=font_sub)

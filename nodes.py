@@ -18,10 +18,11 @@ import os
 from typing import Any, Dict, Optional, Tuple
 
 try:
-    from . import civitai_fallback, config_manager, style_engine
+    from . import civitai_fallback, config_manager, prompt_engine, style_engine
 except ImportError:
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
+    import prompt_engine  # type: ignore
     import style_engine  # type: ignore
 
 
@@ -143,6 +144,8 @@ class RefStyleLoRAMatcher:
                 "api_provider": (provider_choices, {"default": "default"}),
                 "coverage_threshold_mode": (["auto", "manual"], {"default": "auto"}),
                 "coverage_threshold": ("INT", {"default": 65, "min": 0, "max": 100, "step": 5}),
+                "hd_precision_mode": ("BOOLEAN", {"default": False}),
+                "lora_first_purify": ("BOOLEAN", {"default": True}),
             },
         }
 
@@ -166,6 +169,8 @@ class RefStyleLoRAMatcher:
         api_provider: str = "default",
         coverage_threshold_mode: str = "auto",
         coverage_threshold: int = 65,
+        hd_precision_mode: bool = False,
+        lora_first_purify: bool = True,
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)
         eff_base = custom_base_model.strip() or civitai_base_model
@@ -214,6 +219,7 @@ class RefStyleLoRAMatcher:
             custom_base_model=custom_base_model,
             coverage_threshold_mode=coverage_threshold_mode,
             coverage_threshold=coverage_threshold,
+            hd_precision_mode=hd_precision_mode,
         )
         civitai_report = civ_res.get("report", "")
 
@@ -245,6 +251,12 @@ class RefStyleLoRAMatcher:
 
         trigger_prompt = local_res.get("trigger_prompt", "")
         base_clean = (base_prompt or "").strip()
+        if base_clean and lora_first_purify and local_res.get("matches"):
+            base_clean, _ = prompt_engine.purify_prompt_for_loras(
+                base_clean,
+                triggers=trigger_prompt,
+                style_mode=str(base_spec.get("default_prompt_mode") or "natural_en"),
+            )
         if base_clean and trigger_prompt:
             final_prompt = f"{trigger_prompt}, {base_clean}"
         elif base_clean:

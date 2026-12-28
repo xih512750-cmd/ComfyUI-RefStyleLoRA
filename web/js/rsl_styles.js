@@ -1,12 +1,12 @@
 /**
- * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v1.8.1)
+ * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v1.8.2)
  * Pure native ES Module (zero build step).
  */
 
 export const _RSL_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE";
 export const _RSL_PROVENANCE_ID = "e8478709cbd04b662557c67d";
 
-const STYLE_ID = "refstyle-lora-sidebar-styles-v181";
+const STYLE_ID = "refstyle-lora-sidebar-styles-v182";
 
 export function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;
@@ -180,14 +180,66 @@ export function injectStyles() {
       cursor: pointer;
       user-select: none;
     }
-    .rsl-details summary {
+    .rsl-details > summary {
       cursor: pointer;
-      color: #94a3b8;
+      color: #cbd5e1;
       font-size: 11.5px;
+      font-weight: 600;
       user-select: none;
       list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      padding: 5px 8px;
+      border-radius: 7px;
+      background: rgba(24, 33, 51, 0.72);
+      border: 1px solid #26344d;
+      transition: background 0.15s, border-color 0.15s, color 0.15s;
     }
-    .rsl-details summary:hover { color: #cbd5e1; }
+    .rsl-details > summary::-webkit-details-marker { display: none; }
+    .rsl-details > summary:hover {
+      background: rgba(36, 48, 74, 0.92);
+      border-color: #4b628a;
+      color: #f8fafc;
+    }
+    .rsl-details > summary::after {
+      content: "展开 ▾";
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #93c5fd;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.30);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .rsl-details[open] > summary::after {
+      content: "收起 ▴";
+      color: #cbd5e1;
+      background: rgba(100, 116, 139, 0.18);
+      border-color: rgba(148, 163, 184, 0.34);
+    }
+    details.rsl-card.rsl-details > summary {
+      margin: -2px -2px 0;
+      padding: 6px 8px;
+      background: rgba(18, 26, 42, 0.78);
+      border-color: #2c3c58;
+    }
+    details.rsl-card.rsl-details[open] > summary {
+      margin-bottom: 4px;
+    }
+    .rsl-quick-dock {
+      background: linear-gradient(135deg, rgba(16, 24, 42, 0.92), rgba(17, 29, 38, 0.92));
+      border: 1px dashed #33486b;
+      border-radius: 9px;
+      padding: 8px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      flex-shrink: 0;
+    }
     .rsl-lora-item {
       display: grid;
       grid-template-columns: 56px 1fr;

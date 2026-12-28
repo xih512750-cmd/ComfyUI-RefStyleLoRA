@@ -1,5 +1,5 @@
 /**
- * ComfyUI-RefStyleLoRA — Modular Online-First AI Director Workbench Sidebar (v1.8.1)
+ * ComfyUI-RefStyleLoRA — Modular Online-First AI Director Workbench Sidebar (v1.8.2)
  *
  * Modularized native ES Modules (zero build tools):
  *   - ./rsl_styles.js          (Sidebar CSS + comparison slider + history + vibe chips)
@@ -74,7 +74,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "1.8.1";
+  const FRONTEND_VERSION = "1.8.2";
   const state = {
     imageB64: "",
     refNaturalW: 0,
@@ -105,6 +105,7 @@ function renderRefStylePanel(container) {
     selectedVibeId: "daily",
     lastGeneratedOutfit: null,
     recentOutfits: [],
+    lastAppliedOutfitText: "",
     benchRunning: false,
     benchStopFlag: false,
     activeFramingIds: [],
@@ -167,13 +168,13 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Header + Speed / Director Mode Switch -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.8.1</span></div>
+      <div class="rsl-title">🎨 RefStyle 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v1.8.2</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <button class="rsl-btn rsl-btn-sm" data-act="open-gallery" data-role="gallery-btn" title="打开大屏可视化风格走廊（72 套精选实战大片 · 0 API 纯离线一键出图 + 抽卡 + 轮跑）" style="border-color:rgba(56,189,248,0.48); background:rgba(14,116,144,0.22); color:#bae6fd;">🏛️ 走廊</button>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库（自动挖掘训练风格词）">🔄 扫库</button>
         <button class="rsl-btn rsl-btn-sm" data-director-only="1" data-act="enrich-notes" data-role="enrich-btn" title="一键用极速视觉模型为缺少中文说明的本地 LoRA 批量生成六维风格档案">✨ 补档</button>
         <button class="rsl-btn rsl-btn-sm" data-director-only="1" data-act="run-self-check" title="一键环境自检（本地 LoRA 目录 / 视觉 API / C 站代理 / 当前画布目标节点）">🩺 自检</button>
-        <button class="rsl-btn rsl-btn-sm" data-act="settings" title="配置视觉 API、目录与环境自检">⚙️ 设置</button>
+        <button class="rsl-btn rsl-btn-sm" data-act="settings" data-role="settings-toggle-btn" title="展开/收起视觉 API、目录与环境自检设置">⚙️ 设置 ▾</button>
       </div>
     </div>
 
@@ -189,7 +190,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v1.8.1，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>三线并发解析、无限大类穿搭抽卡、质检 C 站补差对比与全自动闭环等新能力可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
+      前端界面已更新至 v1.8.2，但当前 ComfyUI 后台进程仍加载着旧版插件代码，<b>走廊换角防陌生武器、侧边栏下拉指引、同图缓存回写与无限大类抽卡等新能力可能无法生效</b>。请彻底关闭 ComfyUI 窗口并重新启动，再刷新浏览器。
     </div>
 
     <!-- Auto Update Notice Banner (Only visible when a newer GitHub Release exists) -->
@@ -278,7 +279,7 @@ function renderRefStylePanel(container) {
         </div>
       </div>
       <details class="rsl-details">
-        <summary>▸ 目录、双模型分派、代理与 C 站 Key（可选）</summary>
+        <summary>目录、双模型分派、代理与 C 站 Key（可选）</summary>
         <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
           <div class="rsl-grid2">
             <div class="rsl-field">
@@ -398,7 +399,7 @@ function renderRefStylePanel(container) {
       </div>
 
       <details class="rsl-details" data-director-only="1">
-        <summary>▸ 高级选项（超清精审 / 同种基准体检 / 档案 / 权重上限 / PNG直读）</summary>
+        <summary>高级选项（超清精审 / 同种基准体检 / 档案 / 权重上限 / PNG直读）</summary>
         <div style="display:flex; flex-direction:column; gap:7px; margin-top:7px;">
           <label class="rsl-check-row" style="color:#c4b5fd; font-weight:600;" title="开启后以 1536px 高清传输，并对选中的 Top 3 争议 LoRA 追加 1v1 独立 512px 大图决胜复核，极限拉高复杂画风准度">
             <input type="checkbox" data-in="hd_precision_mode" />
@@ -591,7 +592,7 @@ function renderRefStylePanel(container) {
         <button class="rsl-btn rsl-btn-sm" data-act="char-lookup" style="white-space:nowrap;">🔍 查找</button>
       </div>
       <details class="rsl-details" data-role="builtin-picker-details">
-        <summary data-role="builtin-picker-summary">▸ 浏览内置角色库（高度还原 / 中度还原 · 其余直出 C 站）</summary>
+        <summary data-role="builtin-picker-summary">浏览内置角色库（高度还原 / 中度还原 · 其余直出 C 站）</summary>
         <div style="display:flex; flex-direction:column; gap:5px; margin-top:6px;">
           <div style="display:flex; align-items:center; justify-content:space-between; gap:5px; flex-wrap:wrap;">
             <div class="rsl-chip-bar" data-role="builtin-fidelity-bar" style="flex:1;"></div>
@@ -620,7 +621,7 @@ function renderRefStylePanel(container) {
         </div>
         <div data-role="outfit-gacha-result" class="rsl-hidden" style="background:#171122; border:1px solid rgba(244,114,182,0.45); border-radius:7px; padding:6px 8px; display:flex; flex-direction:column; gap:4px; font-size:11px;"></div>
         <details class="rsl-details">
-          <summary style="font-size:11px; color:#94a3b8;">▸ 或从 45 套固定换装预设库精挑</summary>
+          <summary style="font-size:11px; color:#94a3b8;">或从 45 套固定换装预设库精挑</summary>
           <div style="display:flex; align-items:center; gap:5px; margin-top:5px;">
             <select class="rsl-select" data-in="outfit_preset_select" style="flex:1; padding:3px 6px; font-size:11px;">
               <option value="">不换装（保持原设）</option>
@@ -797,6 +798,19 @@ function renderRefStylePanel(container) {
         </div>
       </div>
     </details>
+
+    <!-- Speed-Mode Quick Discovery Dock (So novices can spot & jump directly into QA / Director Studio / Self-Check) -->
+    <div class="rsl-quick-dock" data-speed-only="1">
+      <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
+        <span style="font-size:11px; color:#93c5fd; font-weight:700;">🧭 进阶导演工具（点击一键展开）</span>
+        <span style="font-size:10px; color:#64748b;">当前为极速模式</span>
+      </div>
+      <div class="rsl-btn-row" style="gap:5px;">
+        <button type="button" class="rsl-btn rsl-btn-sm" style="flex:1; border-color:rgba(52,211,153,0.45); color:#6ee7b7;" data-act="jump-director-refine" title="切换到导演模式并直接展开「成图质检 · 全自动闭环 & C 站补差对比」">🔬 成图质检 ▾</button>
+        <button type="button" class="rsl-btn rsl-btn-sm" style="flex:1; border-color:rgba(167,139,250,0.45); color:#c4b5fd;" data-act="jump-director-studio" title="切换到导演模式并直接展开「多图解耦导演台（图 A 画风 + 图 B 构图 + 图 C 角色）」">🎭 多图导演台 ▾</button>
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="run-self-check" title="一键体检本地 LoRA 目录 / 视觉 API / C 站代理 / 当前画布目标节点">🩺 环境自检</button>
+      </div>
+    </div>
   `;
 
   container.appendChild(root);
@@ -1192,9 +1206,34 @@ function renderRefStylePanel(container) {
         el.classList.toggle("rsl-hidden", !isDirector);
       }
     });
+    root.querySelectorAll('[data-speed-only="1"]').forEach((el) => {
+      el.classList.toggle("rsl-hidden", isDirector);
+    });
     const hdChk = $('[data-in="hd_precision_mode"]');
     if (hdChk) hdChk.checked = Boolean(state.hdPrecisionMode);
     if (isDirector) refreshBenchmarkStatus();
+  }
+
+  function syncSettingsToggleBtn() {
+    const drawer = $('[data-role="settings-drawer"]');
+    const sBtn = $('[data-role="settings-toggle-btn"]');
+    if (!drawer || !sBtn) return;
+    const isOpen = !drawer.classList.contains("rsl-hidden");
+    sBtn.textContent = isOpen ? "⚙️ 收起 ▴" : "⚙️ 设置 ▾";
+  }
+
+  function applyOutfitPromptToEditor(outfitPrompt) {
+    const cleanNew = String(outfitPrompt || "").trim();
+    if (!cleanNew) return;
+    let cur = pwEditor.value.trim();
+    const prev = String(state.lastAppliedOutfitText || "").trim();
+    if (prev && cur.includes(prev)) {
+      cur = cur.replace(prev, cleanNew);
+      pwEditor.value = cur.replace(/,\s*,+/g, ", ").replace(/^,\s*|\s*,\s*$/g, "");
+    } else if (!cur.toLowerCase().includes(cleanNew.slice(0, 32).toLowerCase())) {
+      pwEditor.value = cur ? `${cur}, ${cleanNew}` : cleanNew;
+    }
+    state.lastAppliedOutfitText = cleanNew;
   }
 
   function renderVibeThemeChips() {
@@ -1321,6 +1360,9 @@ function renderRefStylePanel(container) {
         const modeBadge = res.mode === "api_unlimited"
           ? `<span class="rsl-pill rsl-pill-ok" style="font-size:10px; padding:1px 6px;">✨ AI 无限原创</span>`
           : `<span class="rsl-pill rsl-pill-slot" style="font-size:10px; padding:1px 6px;">🧩 离线万种组合</span>`;
+        const fallbackHtml = res.fallback_reason
+          ? `<div style="color:#fcd34d; font-size:10px; line-height:1.35;">ℹ️ ${escapeHtml(res.fallback_reason)}</div>`
+          : "";
         const box = $('[data-role="outfit-gacha-result"]');
         if (box) {
           box.innerHTML = `
@@ -1329,6 +1371,7 @@ function renderRefStylePanel(container) {
               ${modeBadge}
             </div>
             <div style="color:#cbd5e1; font-size:10.5px;">${escapeHtml(res.summary_zh || "")}${res.palette ? ` · 🎨 ${escapeHtml(res.palette)}` : ""}</div>
+            ${fallbackHtml}
             <div style="background:#0d101b; border:1px solid #2b2240; border-radius:5px; padding:5px 7px; color:#e9d5ff; font-size:10.5px; line-height:1.4; user-select:all;">${escapeHtml(res.prompt_en)}</div>
             <div class="rsl-btn-row" style="gap:5px;">
               <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-accent" style="padding:3px 9px;" data-act="apply-gen-outfit-to-pw">✍️ 写入工坊（自动服装让位）</button>
@@ -1519,8 +1562,8 @@ function renderRefStylePanel(container) {
       const bSum = $('[data-role="builtin-picker-summary"]');
       if (bSum && bTot > 0) {
         bSum.textContent = bMed > 0
-          ? `▸ 浏览内置角色库（🟢 高度 ${bHigh} / 🟡 中度 ${bMed} · 其余直出 C 站）`
-          : `▸ 浏览内置角色库（${bTot} 位 · 免 LoRA 速选）`;
+          ? `浏览内置角色库（🟢 高度 ${bHigh} / 🟡 中度 ${bMed} · 其余直出 C 站）`
+          : `浏览内置角色库（${bTot} 位 · 免 LoRA 速选）`;
       }
 
       const pPill = $('[data-role="provider-pill"]');
@@ -1613,10 +1656,11 @@ function renderRefStylePanel(container) {
         : "（未配置）";
   }
 
-  async function openSettings(forceOpen = false) {
+  async function openSettings(forceOpen = false, focusKey = true) {
     const drawer = $('[data-role="settings-drawer"]');
     if (!forceOpen && !drawer.classList.contains("rsl-hidden")) {
       drawer.classList.add("rsl-hidden");
+      syncSettingsToggleBtn();
       return;
     }
     try {
@@ -1661,7 +1705,8 @@ function renderRefStylePanel(container) {
       $('[data-cfg="default_exclude_subfolders"]').value = cfg.default_exclude_subfolders || "";
       $('[data-role="settings-msg"]').classList.add("rsl-hidden");
       drawer.classList.remove("rsl-hidden");
-      if (forceOpen) {
+      syncSettingsToggleBtn();
+      if (forceOpen && focusKey) {
         root.scrollTo({ top: 0, behavior: "smooth" });
         setTimeout(() => $('[data-cfg="api_key"]')?.focus(), 120);
       }
@@ -2184,7 +2229,7 @@ function renderRefStylePanel(container) {
     }
   }
 
-  async function runDeferredCivitaiBackground(civMeta, bm) {
+  async function runDeferredCivitaiBackground(civMeta, bm, cacheKey = "") {
     const mySeq = ++state.asyncCivSeq;
     try {
       const res = await apiPost("/refstyle/civitai_search_async", {
@@ -2195,6 +2240,7 @@ function renderRefStylePanel(container) {
         base_model: bm.id,
         custom_base_model: bm.customName,
         style_prompt: civMeta.style_prompt || "",
+        cache_key: cacheKey || "",
         max_loras: Number($('[data-in="max_loras"]')?.value || 8),
         max_single_weight: Number($('[data-in="max_single_weight"]')?.value || 1.0),
         max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
@@ -3039,6 +3085,7 @@ function renderRefStylePanel(container) {
       await openSettings(true);
     } else if (act === "close-settings") {
       $('[data-role="settings-drawer"]').classList.add("rsl-hidden");
+      syncSettingsToggleBtn();
     } else if (act === "dismiss-update") {
       $('[data-role="update-banner"]').classList.add("rsl-hidden");
     } else if (act === "check-update") {
@@ -3374,9 +3421,9 @@ function renderRefStylePanel(container) {
             const asyncTag = res.civitai?.deferred ? "（C 站补搜已在后台静默加载）" : "";
             showToast("main-msg", `✅ 解析完成${tokStr}${modeTag}${revTag}${asyncTag}！`, "ok");
           }
-          // Non-blocking background Civitai fetch!
+          // Non-blocking background Civitai fetch (passes cache_key so results merge back into SHA256 cache!)
           if (res.civitai?.deferred) {
-            runDeferredCivitaiBackground(res.civitai, bm);
+            runDeferredCivitaiBackground(res.civitai, bm, res.cache_key || "");
           }
           // Optional auto-write directly onto ComfyUI canvas!
           if (wantAutoWrite && !res.vlm_error) {
@@ -3865,11 +3912,8 @@ function renderRefStylePanel(container) {
       const stripEl = $('[data-pw="strip_outfit"]');
       if (stripEl) stripEl.checked = true;
       for (const bc of state.editedBuiltinChars) bc.includeOutfit = false;
-      const cur = pwEditor.value.trim();
-      if (!cur.toLowerCase().includes(go.prompt_en.slice(0, 28).toLowerCase())) {
-        pwEditor.value = cur ? `${cur}, ${go.prompt_en}` : go.prompt_en;
-      }
-      showToast("pw-msg", `👗 已将「${go.title_zh}」写入提示词工坊（已自动开启「服装让位」防串色）！`, "ok");
+      applyOutfitPromptToEditor(go.prompt_en);
+      showToast("pw-msg", `👗 已将「${go.title_zh}」写入提示词工坊（自动替换旧穿搭并开启「服装让位」防串色）！`, "ok");
     } else if (act === "flag-pitfall") {
       const idx = Number(btn.getAttribute("data-midx"));
       const m = state.editedMatches[idx];
@@ -3896,6 +3940,16 @@ function renderRefStylePanel(container) {
       state.uiMode = m;
       try { localStorage.setItem("rsl_ui_mode", m); } catch {}
       applyUiModeUI();
+    } else if (act === "jump-director-refine" || act === "jump-director-studio") {
+      state.uiMode = "director";
+      try { localStorage.setItem("rsl_ui_mode", "director"); } catch {}
+      applyUiModeUI();
+      const targetSel = act === "jump-director-refine" ? '[data-role="refine-card"]' : '[data-role="director-details"]';
+      const det = $(targetSel);
+      if (det) {
+        det.open = true;
+        det.scrollIntoView?.({ behavior: "smooth", block: "nearest" });
+      }
     } else if (act === "apply-outfit-to-pw") {
       const oid = $('[data-in="outfit_preset_select"]')?.value || "";
       const outfit = (state.outfitCatalog?.items || []).find((o) => o.id === oid);
@@ -3907,11 +3961,8 @@ function renderRefStylePanel(container) {
       const stripEl = $('[data-pw="strip_outfit"]');
       if (stripEl) stripEl.checked = true;
       for (const bc of state.editedBuiltinChars) bc.includeOutfit = false;
-      const cur = pwEditor.value.trim();
-      if (!cur.toLowerCase().includes(outfit.prompt_en.slice(0, 28).toLowerCase())) {
-        pwEditor.value = cur ? `${cur}, ${outfit.prompt_en}` : outfit.prompt_en;
-      }
-      showToast("pw-msg", `👗 已套用「${outfit.name_zh}」到提示词工坊（已自动开启「服装让位」防串色）！`, "ok");
+      applyOutfitPromptToEditor(outfit.prompt_en);
+      showToast("pw-msg", `👗 已套用「${outfit.name_zh}」到提示词工坊（自动替换旧穿搭并开启「服装让位」防串色）！`, "ok");
     } else if (act === "extlib-import-btn") {
       $('[data-role="extlib-file-input"]')?.click();
     } else if (act === "save-recipe-memory" || act === "save-refine-memory") {
@@ -3958,8 +4009,7 @@ function renderRefStylePanel(container) {
       const drawer = $('[data-role="settings-drawer"]');
       const box = $('[data-role="selfcheck-box"]');
       if (drawer && drawer.classList.contains("rsl-hidden")) {
-        drawer.classList.remove("rsl-hidden");
-        await loadSettingsIntoDrawer();
+        await openSettings(true, false);
       }
       if (box) {
         box.classList.remove("rsl-hidden");

@@ -653,6 +653,34 @@ function injectModalStyles() {
       background: rgba(56, 189, 248, 0.07);
       border: 1px solid rgba(56, 189, 248, 0.28);
     }
+    .rslg-details > summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      user-select: none;
+    }
+    .rslg-details > summary::-webkit-details-marker { display: none; }
+    .rslg-details > summary::after {
+      content: "展开 ▾";
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.12);
+      border: 1px solid rgba(56, 189, 248, 0.30);
+      border-radius: 999px;
+      padding: 1px 7px;
+      white-space: nowrap;
+      flex-shrink: 0;
+    }
+    .rslg-details[open] > summary::after {
+      content: "收起 ▴";
+      color: #cbd5e1;
+      background: rgba(100, 116, 139, 0.18);
+      border-color: rgba(148, 163, 184, 0.32);
+    }
     .rslg-encoder-preview {
       background: #0a0d14;
       border: 1px solid #1f2a3d;
@@ -768,6 +796,7 @@ export async function openStyleGalleryModal(ctx) {
     charMode: "original", // "original" | "builtin" | "custom"
     selectedBuiltinId: "",
     builtinKeepOutfit: true,
+    stripForeignWeapons: true,
     customCharText: "",
     // Outfit presets (45 curated + external) + v1.8.1 Unlimited Vibe Outfit Gacha
     outfitItems: [],
@@ -960,11 +989,27 @@ export async function openStyleGalleryModal(ctx) {
     );
   }
 
-  function sanitizeSceneForCharSwap(sceneText, isSingleChar) {
+  function characterExplicitlyWantsWeapon(charText) {
+    return /\b(sword|katana|blade|greatsword|gun|pistol|rifle|spear|lance|polearm|staff|wand|bow|scythe|dagger|knife|axe|shield|shears|weapon)\b|剑|刀|枪|法杖|弓|镰刀|盾|武器/i.test(
+      String(charText || "")
+    );
+  }
+
+  function sanitizeSceneForCharSwap(sceneText, isSingleChar, stripWeapons = false) {
     let s = String(sceneText || "").trim();
-    if (!s || !isSingleChar) return s;
-    // Strip stray subject-count tags (protects user-collected PNGs & custom scene edits from spawning a 2nd person)
-    s = s.replace(/\b(?:1girl|1boy|2girls|2boys|2people|solo|multiple\s+girls)\b/gi, "");
+    if (!s) return s;
+    if (isSingleChar) {
+      // Strip stray subject-count tags (protects user-collected PNGs & custom scene edits from spawning a 2nd person)
+      s = s.replace(/\b(?:1girl|1boy|2girls|2boys|2people|solo|multiple\s+girls)\b/gi, "");
+    }
+    if (stripWeapons) {
+      // Strip foreign/discordant weapon-holding clauses from user-collected or custom scene templates
+      s = s.replace(
+        /(?:holding|gripping|wielding|carrying|swinging|brandishing|unsheathing|resting[^,.;]*?on)\s+(?:a|an|the|strictly\s+one\s+single|twin|massive|sleek|long|ornate|oversized|blazing)?[^,.;]{0,75}\b(?:shears|scissors|sword|katana|odachi|blade|greatsword|longsword|dagger|knife|gun|pistol|rifle|spear|polearm|flagpole|lance|halberd|scythe|baton|grapple\s+cables|weapon)\b[^,.;]{0,40}/gi,
+        ""
+      );
+      s = s.replace(/\b(?:industrial\s+garden\s+shears|garden\s+shears|odachi\s+katana|banner-spear\s+polearm|grapple\s+cables)\b/gi, "");
+    }
     s = s.replace(/\s*,\s*(?:,\s*)+/g, ", ").replace(/^[\s,，;；]+/, "").replace(/[\s,，;；]+$/, "").trim();
     return s;
   }
@@ -973,10 +1018,14 @@ export async function openStyleGalleryModal(ctx) {
     if (!card || gState.charMode === "original") return "";
     const b2 = getBlock2Character(card).trim();
     if (!b2 || isMultiSubjectCharText(b2)) return "";
+    const noWeaponClause =
+      gState.stripForeignWeapons && !characterExplicitlyWantsWeapon(b2)
+        ? ", unarmed hands with no foreign weapons"
+        : "";
     if (gState.charMode === "builtin" && gState.builtinKeepOutfit) {
-      return "strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact hair, eyes, and outfit throughout the scene";
+      return `strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact hair, eyes, and outfit throughout the scene${noWeaponClause}`;
     }
-    return "strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact face, hair, and eyes";
+    return `strictly ONE single character only in the entire frame (solo, no second person), keeping this character's exact face, hair, and eyes${noWeaponClause}`;
   }
 
   function getBlock1Triggers(card) {
@@ -1024,7 +1073,8 @@ export async function openStyleGalleryModal(ctx) {
     const b2 = getBlock2Character(card).trim();
     const soloLock = buildCharSwapSoloLock(card);
     const rawB3 = getBlock3ScenePose(card).trim();
-    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
+    const doStripWeapons = gState.charMode !== "original" && gState.stripForeignWeapons && !characterExplicitlyWantsWeapon(b2);
+    const b3 = (soloLock || doStripWeapons) ? sanitizeSceneForCharSwap(rawB3, Boolean(soloLock), doStripWeapons) : rawB3;
     const parts = [];
     if (b1) parts.push(b1.replace(/,\s*$/, ""));
     if (b2) parts.push(b2.replace(/,\s*$/, ""));
@@ -1039,7 +1089,8 @@ export async function openStyleGalleryModal(ctx) {
     const b2 = getBlock2Character(card).trim() || "1girl, solo, <在此替换为你的角色名称/外貌/角色LoRA触发词>";
     const soloLock = buildCharSwapSoloLock(card);
     const rawB3 = getBlock3ScenePose(card).trim();
-    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
+    const doStripWeapons = gState.charMode !== "original" && gState.stripForeignWeapons && !characterExplicitlyWantsWeapon(b2);
+    const b3 = (soloLock || doStripWeapons) ? sanitizeSceneForCharSwap(rawB3, Boolean(soloLock), doStripWeapons) : rawB3;
     const lines = [];
     if (b1) lines.push(`[① 画风触发词（保持在最前）]\n${b1},`);
     lines.push(`[② 👤 角色替换区（只需替换这一段，即可 1:1 复刻原图！）]\n${b2},`);
@@ -1281,7 +1332,8 @@ export async function openStyleGalleryModal(ctx) {
     const b2 = getBlock2Character(card).trim();
     const soloLock = buildCharSwapSoloLock(card);
     const rawB3 = getBlock3ScenePose(card).trim();
-    const b3 = soloLock ? sanitizeSceneForCharSwap(rawB3, true) : rawB3;
+    const doStripWeapons = gState.charMode !== "original" && gState.stripForeignWeapons && !characterExplicitlyWantsWeapon(b2);
+    const b3 = (soloLock || doStripWeapons) ? sanitizeSceneForCharSwap(rawB3, Boolean(soloLock), doStripWeapons) : rawB3;
     const chunks = [];
     if (b1) chunks.push(`<span class="rslg-enc-t1" title="① 画风触发词（最前）">${esc(b1)}</span>`);
     if (b2) chunks.push(`<span class="rslg-enc-t2" title="② 👤 你的角色替换槽位">${esc(b2)}</span>`);
@@ -1412,6 +1464,14 @@ export async function openStyleGalleryModal(ctx) {
                  </label>`
               : `<div style="font-size:10.5px; color:#86efac;">💡 新手秘籍：写入编码器后，角色词会自动插在【触发词】和【动作光影场景】正中间，绝不串戏！</div>`
           }
+          ${
+            gState.charMode !== "original"
+              ? `<label style="font-size:10.8px; color:#bae6fd; display:inline-flex; align-items:center; gap:5px; cursor:pointer;" title="换角时自动屏蔽场景母版中不属于当前角色的陌生武器（若你的角色本身自带武器，可在上方槽位直接写明或取消此勾选）">
+                   <input type="checkbox" data-g="strip-foreign-weapons" ${gState.stripForeignWeapons ? "checked" : ""} />
+                   🛡️ 换角防陌生武器违和（过滤非角色自带武器/道具）
+                 </label>`
+              : ""
+          }
           <div style="display:flex; flex-direction:column; gap:5px; margin-top:3px; padding-top:5px; border-top:1px dashed rgba(244,114,182,0.32);">
             <div style="display:flex; align-items:center; gap:5px;">
               <span style="font-size:11px; color:#f9a8d4; white-space:nowrap;">🎲 无限抽穿搭</span>
@@ -1463,10 +1523,9 @@ export async function openStyleGalleryModal(ctx) {
         </div>
 
         <!-- Block 3: 1:1 Pose/Camera/Lighting/Scene Master Template (Collapsible to keep UI clean!) -->
-        <details class="rslg-block rslg-block-3">
-          <summary style="cursor:pointer; font-size:11.5px; font-weight:700; color:#bae6fd; list-style:none; display:flex; align-items:center; justify-content:space-between;">
-            <span>③ 🎬 1:1 动作 · 构图 · 光影 · 场景母版（已去原角色 · ${b3.length} 字）</span>
-            <span style="font-size:10.5px; color:#7dd3fc;">展开微调 ▾</span>
+        <details class="rslg-block rslg-block-3 rslg-details">
+          <summary style="font-size:11.5px; font-weight:700; color:#bae6fd;">
+            <span>③ 🎬 1:1 动作 · 构图 · 光影 · 场景母版（已去原角色与陌生武器 · ${b3.length} 字）</span>
           </summary>
           <textarea class="rslg-textarea" style="min-height:110px; margin-top:6px; font-size:11.5px;" data-g="block3-scene">${esc(b3)}</textarea>
         </details>
@@ -1482,10 +1541,9 @@ export async function openStyleGalleryModal(ctx) {
       </div>
 
       <!-- Compact Style LoRA Stack -->
-      <details open style="display:flex; flex-direction:column; gap:5px;">
-        <summary class="rslg-sec-title" style="cursor:pointer; list-style:none; margin-bottom:5px;">
-          <span>🎛️ 实战风格 LoRA 配方（本机已装 ${card.installed_lora_count}/${card.total_lora_count}）</span>
-          <span style="font-size:10.5px; color:#64748b;">未装自动跳过防红框 ▾</span>
+      <details open class="rslg-details" style="display:flex; flex-direction:column; gap:5px;">
+        <summary class="rslg-sec-title" style="margin-bottom:5px;">
+          <span>🎛️ 实战风格 LoRA 配方（本机已装 ${card.installed_lora_count}/${card.total_lora_count} · 未装自动跳过）</span>
         </summary>
         <div style="display:flex; flex-direction:column; gap:5px;">
           ${loraRowsHtml}
@@ -2215,6 +2273,11 @@ export async function openStyleGalleryModal(ctx) {
       if (chosen) {
         showFooterToast(`👗 已套用换装「${chosen.name_zh}」（已自动取消原作服装防串色）！`);
       }
+      return;
+    }
+    if (t.matches('[data-g="strip-foreign-weapons"]')) {
+      gState.stripForeignWeapons = Boolean(t.checked);
+      updateLiveEncoderPreviewOnly();
       return;
     }
     if (t.matches('[data-g="char-outfit-global"]') || t.matches('[data-g="char-outfit-right"]')) {

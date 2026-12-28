@@ -503,6 +503,7 @@ def generate_unlimited_outfit(
         except Exception:
             can_call_api = False
 
+    api_fallback_reason = ""
     if can_call_api:
         fmt_desc = {
             "natural_en": "fluent vivid English natural language starting with 'wearing ...' (describe garment silhouette, fabric texture, color palette, layering, subtle accessories, socks/footwear; NO character hair/eyes/face/background/art-style words!)",
@@ -561,10 +562,13 @@ Return STRICT JSON ONLY:
                     "prompt_en": pr,
                     "elapsed_sec": round(time.perf_counter() - t0, 2),
                 }
-        except Exception:
-            pass
+            api_fallback_reason = "API 返回内容为空，已自动回退离线组合发散"
+        except Exception as e:
+            api_fallback_reason = f"API 调用临时异常（{civitai_fallback._sanitize_error_msg(str(e))[:60]}），已自动回退离线组合发散"
 
     # Fallback cleanly to multi-dimensional combinatorial offline weaver
     res = _offline_weave_outfit(eff_tid, avoid_list, style_mode=eff_fmt)
+    if api_fallback_reason:
+        res["fallback_reason"] = api_fallback_reason
     res["elapsed_sec"] = round(time.perf_counter() - t0, 2)
     return res

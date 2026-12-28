@@ -803,7 +803,7 @@ async def handle_match(request: web.Request) -> web.Response:
             payload["cache_hit"] = False
             payload["cache_key"] = cache_key
             payload["token_usage"] = tracker.snapshot()
-            if cache_key and not payload.get("vlm_error") and not civitai_res.get("deferred"):
+            if cache_key and not payload.get("vlm_error"):
                 _save_match_cache(cache_key, payload)
             return payload
         finally:
@@ -1372,6 +1372,7 @@ async def handle_civitai_search_async(request: web.Request) -> web.Response:
     max_total_weight = float(body.get("max_total_weight", 3.50))
     clip_weight_ratio = float(body.get("clip_weight_ratio", 0.6))
     provider_override = str(body.get("provider_override") or "").strip() or None
+    cache_key = re.sub(r"[^a-f0-9]", "", str(body.get("cache_key") or "").strip().lower())[:32]
 
     def _run_async_civ() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
@@ -1391,10 +1392,22 @@ async def handle_civitai_search_async(request: web.Request) -> web.Response:
                 clip_weight_ratio=clip_weight_ratio,
                 provider_override=provider_override,
             )
+            updated_matches = _serialize_match_for_ui(reconciled_local).get("matches") or []
+            # Merge completed Civitai leaderboard + recalled local LoRAs back into the SHA256 cache entry
+            if cache_key and len(cache_key) >= 16:
+                try:
+                    cached = _load_match_cache(cache_key)
+                    if cached is not None:
+                        cached["civitai"] = civ_res
+                        if civ_res.get("recalled_local_names") and updated_matches:
+                            cached["matches"] = updated_matches
+                        _save_match_cache(cache_key, cached)
+                except Exception:
+                    pass
             return {
                 "ok": True,
                 "civitai": civ_res,
-                "updated_matches": reconciled_local.get("matches") or [],
+                "updated_matches": updated_matches,
                 "recalled_local_names": civ_res.get("recalled_local_names") or [],
                 "token_usage": tracker.snapshot(),
             }

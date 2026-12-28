@@ -26,16 +26,29 @@ import numpy as np
 from PIL import Image, ImageOps
 
 try:
-    from . import config_manager, gallery_engine, style_engine
+    from . import config_manager, style_engine
 except ImportError:
     import config_manager  # type: ignore
-    import gallery_engine  # type: ignore
     import style_engine  # type: ignore
 
 _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
 _BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
 
 MAX_USER_RECIPES = 120
+
+
+def _load_optional_sibling_corridor() -> Tuple[List[Dict[str, Any]], Optional[Path]]:
+    """Zero-hard-dependency optional read of companion ComfyUI-RefDirector 72-card corridor anchors."""
+    try:
+        sib_dir = config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector" / "assets" / "style_gallery"
+        cat_p = sib_dir / "gallery_catalog.json"
+        if cat_p.is_file():
+            data = json.loads(cat_p.read_text(encoding="utf-8"))
+            cards = data.get("cards") if isinstance(data, dict) else []
+            return (list(cards) if isinstance(cards, list) else []), sib_dir
+    except Exception:
+        pass
+    return [], None
 
 
 def _recipes_json_path() -> Path:
@@ -192,15 +205,13 @@ def delete_verified_recipe(mem_id: str) -> Dict[str, Any]:
 
 def list_memory_summary() -> Dict[str, Any]:
     user_items = _load_user_recipes()
-    _, b_cards = gallery_engine._load_builtin_catalog()
-    u_cards = gallery_engine._load_user_cards()
+    b_cards, _ = _load_optional_sibling_corridor()
     builtin_with_loras = sum(1 for c in b_cards if c.get("loras"))
-    user_gal_with_loras = sum(1 for c in u_cards if c.get("loras"))
     return {
         "ok": True,
         "user_memory_count": len(user_items),
-        "gallery_anchor_count": builtin_with_loras + user_gal_with_loras,
-        "total_anchors": len(user_items) + builtin_with_loras + user_gal_with_loras,
+        "gallery_anchor_count": builtin_with_loras,
+        "total_anchors": len(user_items) + builtin_with_loras,
         "items": list(reversed(user_items)),
     }
 
@@ -227,14 +238,15 @@ def _collect_memory_pool(base_model_id: str) -> List[Dict[str, Any]]:
             "origin": "用户实战记忆",
         })
 
-    # 2) User-collected gallery cards + built-in corridor cards with verified LoRAs
+    # 2) Optional zero-hard-dependency companion ComfyUI-RefDirector corridor cards with verified LoRAs
     vec_cache = _load_vec_cache()
     cache_dirty = False
+    b_cards, sib_dir = _load_optional_sibling_corridor()
 
     def _ingest_gallery_card(card: Dict[str, Any], scope: str, bonus: float, origin_label: str) -> None:
         nonlocal cache_dirty
         loras = card.get("loras") or []
-        if not loras:
+        if not loras or sib_dir is None:
             return
         c_bm = str(card.get("base_model") or "krea2").strip().lower()
         if bm != "all" and c_bm != bm:
@@ -245,8 +257,8 @@ def _collect_memory_pool(base_model_id: str) -> List[Dict[str, Any]]:
         ck = f"{scope}:{thumb}"
         vec = vec_cache.get(ck)
         if not (isinstance(vec, list) and len(vec) >= 12):
-            tp = gallery_engine.resolve_gallery_thumb_path(scope, thumb)
-            if tp is None or not tp.is_file():
+            tp = sib_dir / thumb
+            if not tp.is_file():
                 return
             try:
                 with Image.open(tp) as im:
@@ -272,9 +284,6 @@ def _collect_memory_pool(base_model_id: str) -> List[Dict[str, Any]]:
             "origin": origin_label,
         })
 
-    for uc in gallery_engine._load_user_cards():
-        _ingest_gallery_card(uc, "user", 0.04, "个人走廊收藏")
-    _, b_cards = gallery_engine._load_builtin_catalog()
     for bc in b_cards:
         _ingest_gallery_card(bc, "builtin", 0.0, "走廊实战标尺")
 
@@ -456,13 +465,7 @@ def compute_sweetspot_weights(base_model: str = "krea2") -> Dict[str, Dict[str, 
         for l in it.get("loras") or []:
             _add(str(l.get("filename") or ""), str(l.get("display_name") or ""), float(l.get("strength") or 0.0), 2.0)
 
-    for uc in gallery_engine._load_user_cards():
-        if bm != "all" and str(uc.get("base_model") or "krea2").lower() != bm:
-            continue
-        for l in uc.get("loras") or []:
-            _add(str(l.get("filename") or ""), str(l.get("display_name") or ""), float(l.get("strength") or 0.0), 1.5)
-
-    _, b_cards = gallery_engine._load_builtin_catalog()
+    b_cards, _ = _load_optional_sibling_corridor()
     for bc in b_cards:
         if bm != "all" and str(bc.get("base_model") or "krea2").lower() != bm:
             continue

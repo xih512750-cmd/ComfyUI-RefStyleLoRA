@@ -1,12 +1,12 @@
 /**
- * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v1.8.2)
+ * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v2.1.0)
  * Pure native ES Module (zero build step).
  */
 
 export const _RSL_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE";
 export const _RSL_PROVENANCE_ID = "e8478709cbd04b662557c67d";
 
-const STYLE_ID = "refstyle-lora-sidebar-styles-v182";
+const STYLE_ID = "refstyle-lora-sidebar-styles-v210";
 
 export function injectStyles() {
   if (document.getElementById(STYLE_ID)) return;
@@ -704,6 +704,172 @@ export function injectStyles() {
       border-radius: 6px;
       padding: 5px 7px;
       font-size: 11px;
+    }
+    /* v1.9.0 Zero-Token Live LoRA Conflict Audit Bar & Director Brief */
+    .rsl-audit-bar {
+      background: rgba(120, 53, 15, 0.22);
+      border: 1px solid rgba(251, 191, 36, 0.45);
+      border-radius: 8px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 11px;
+      color: #fde68a;
+    }
+    .rsl-audit-bar.rsl-audit-err {
+      background: rgba(127, 29, 29, 0.28);
+      border-color: rgba(248, 113, 113, 0.55);
+      color: #fecaca;
+    }
+    .rsl-audit-item {
+      line-height: 1.4;
+      padding: 3px 6px;
+      border-radius: 5px;
+      background: rgba(10, 14, 24, 0.45);
+    }
+    .rsl-dir-brief {
+      background: #101627;
+      border: 1px solid rgba(192, 132, 252, 0.42);
+      border-radius: 8px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11px;
+      line-height: 1.45;
+      color: #e2e8f0;
+    }
+    /* v2.1.0 Tela-Style 4-Step Guided Online Workbench */
+    .rsl-workbench {
+      background: linear-gradient(180deg, #121929 0%, #0f1522 100%);
+      border: 1px solid rgba(99, 102, 241, 0.42);
+      border-radius: 12px;
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      flex-shrink: 0;
+    }
+    .rsl-stepper {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 4px;
+      background: #0a101d;
+      border: 1px solid #1f2b42;
+      border-radius: 8px;
+      padding: 4px;
+    }
+    .rsl-step-pill {
+      border: 1px solid transparent;
+      background: transparent;
+      color: #64748b;
+      border-radius: 6px;
+      padding: 4px 3px;
+      font-size: 10.5px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: all 0.15s;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .rsl-step-pill:hover { color: #cbd5e1; background: rgba(51, 65, 85, 0.35); }
+    .rsl-step-pill.active {
+      background: linear-gradient(135deg, rgba(79, 70, 229, 0.44), rgba(14, 165, 233, 0.32));
+      border-color: rgba(129, 140, 248, 0.78);
+      color: #f8fafc;
+    }
+    .rsl-step-pill.done {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.10);
+      border-color: rgba(52, 211, 153, 0.28);
+    }
+    .rsl-step-block {
+      background: #0e1523;
+      border: 1px solid #22304a;
+      border-radius: 9px;
+      padding: 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      transition: border-color 0.15s;
+    }
+    .rsl-step-block.active {
+      border-color: rgba(129, 140, 248, 0.65);
+      box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.16);
+    }
+    .rsl-step-summary {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 11.5px;
+    }
+    .rsl-step-summary-txt {
+      color: #cbd5e1;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      flex: 1;
+    }
+    /* v2.1.0 Colored Character-Span Highlight & 1-Click Swap Studio */
+    .rsl-char-hl-panel {
+      background: #0b1120;
+      border: 1px solid rgba(244, 114, 182, 0.42);
+      border-radius: 8px;
+      padding: 7px 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .rsl-char-hl-preview {
+      background: #090d17;
+      border: 1px solid #1e2c44;
+      border-radius: 6px;
+      padding: 7px 8px;
+      font-size: 11.5px;
+      line-height: 1.65;
+      color: #cbd5e1;
+      word-break: break-word;
+      max-height: 168px;
+      overflow-y: auto;
+    }
+    .rsl-char-hl-span {
+      background: rgba(244, 114, 182, 0.24);
+      border-bottom: 1.5px solid #f472b6;
+      color: #fbcfe8;
+      border-radius: 4px;
+      padding: 1px 4px;
+      cursor: pointer;
+      font-weight: 600;
+      transition: background 0.12s, color 0.12s;
+    }
+    .rsl-char-hl-span:hover {
+      background: rgba(244, 114, 182, 0.42);
+      color: #ffffff;
+    }
+    .rsl-char-hl-span.replaced {
+      background: rgba(16, 185, 129, 0.22);
+      border-bottom-color: #34d399;
+      color: #a7f3d0;
+    }
+    .rsl-char-hl-legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 10px;
+      color: #f9a8d4;
+    }
+    .rsl-char-hl-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 2px;
+      background: rgba(244, 114, 182, 0.55);
+      border: 1px solid #f472b6;
+      display: inline-block;
     }
     .rsl-hidden { display: none !important; }
   `;

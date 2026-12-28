@@ -42,9 +42,8 @@ import requests
 from PIL import Image
 
 try:
-    from . import builtin_characters, civitai_fallback, config_manager, style_engine
+    from . import civitai_fallback, config_manager, style_engine
 except ImportError:
-    import builtin_characters  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
     import style_engine  # type: ignore
@@ -762,24 +761,6 @@ def _finalize_character_entry(
     civ_base = str(base_spec.get("civitai_base") or "All")
     base_disp = str(base_spec.get("display_name") or civ_base)
 
-    # Check curated Tier-S native-strong built-in character roster
-    builtin_hit = builtin_characters.match_builtin_character(
-        name_zh=name_zh,
-        name_en=name_en,
-        aliases=aliases,
-        franchise_zh=fran_zh,
-        franchise_en=fran_en,
-    )
-    if builtin_hit is not None:
-        if not name_zh:
-            name_zh = builtin_hit["name_zh"]
-        if not name_en:
-            name_en = builtin_hit["name_en"]
-        if not fran_zh:
-            fran_zh = builtin_hit["franchise_zh"]
-        if not fran_en:
-            fran_en = builtin_hit["franchise_en"]
-
     if not q_list:
         if name_en and fran_en:
             q_list.append(f"{name_en} {fran_en}")
@@ -798,11 +779,7 @@ def _finalize_character_entry(
         hf_q = f"{base_disp} {civ_q} lora".strip()
         search_links["huggingface_search"] = f"https://huggingface.co/models?search={urllib.parse.quote(hf_q)}"
 
-    nai_tag = (
-        builtin_hit["danbooru_tag"]
-        if builtin_hit is not None
-        else _build_danbooru_character_tag(name_en, fran_en)
-    )
+    nai_tag = _build_danbooru_character_tag(name_en, fran_en)
     civitai_downloads: List[Dict[str, Any]] = []
     civ_note = ""
     builtin_payload: Optional[Dict[str, Any]] = None
@@ -818,40 +795,6 @@ def _finalize_character_entry(
         matched_local["strength_model"] = rec_w
         matched_local["strength_clip"] = rec_w
         status = "found_local"
-    elif builtin_hit is not None and not force_civitai:
-        status = "builtin_native"
-        bid = str(base_spec.get("id") or "krea2")
-        fid = str(builtin_hit.get("fidelity") or "high")
-        fid_lbl = str(builtin_hit.get("fidelity_label") or ("中度还原" if fid == "medium" else "高度还原"))
-        builtin_payload = {
-            "id": builtin_hit["id"],
-            "name_zh": builtin_hit["name_zh"],
-            "name_en": builtin_hit["name_en"],
-            "franchise_zh": builtin_hit["franchise_zh"],
-            "franchise_en": builtin_hit["franchise_en"],
-            "fidelity": fid,
-            "fidelity_label": fid_lbl,
-            "danbooru_tag": builtin_hit["danbooru_tag"],
-            "hair_eye_lock": builtin_hit["hair_eye_lock"],
-            "identity_anchor": builtin_hit["identity_anchor"],
-            "canonical_outfit": builtin_hit["canonical_outfit"],
-            "prompt_with_outfit": builtin_characters.format_character_prompt(
-                builtin_hit, base_model=bid, include_outfit=True
-            ),
-            "prompt_identity_only": builtin_characters.format_character_prompt(
-                builtin_hit, base_model=bid, include_outfit=False
-            ),
-        }
-        if fid == "medium":
-            civ_note = (
-                f"🟡 命中内置【中度还原】角色库（{base_disp} 靠精修身份锚点可免 LoRA 出图；"
-                "若追求 95%+ 极致还原或复杂官服细节，建议点下方「🌐 搜 C 站 LoRA」补充下载）。"
-            )
-        else:
-            civ_note = (
-                f"🟢 命中内置【高度还原】角色库（{base_disp} 原生识别极强），免角色 LoRA 即可稳定高还原"
-                "（默认带原作服装，取消勾选可自由换装；如需极致精修也可点下方搜 C 站 LoRA）。"
-            )
     else:
         status = "missing_local"
         civ_bases = list(base_spec.get("civitai_bases") or ([] if civ_base.lower() == "all" else [civ_base]))
@@ -1206,21 +1149,10 @@ def lookup_character_by_name(
     fran_en = ""
     q_list: List[str] = []
 
-    # Fast 0-token built-in ID or name hit first (also populates official English/Chinese aliases for local LoRA matching!)
-    direct_builtin = builtin_characters.get_character_by_id(q) or builtin_characters.match_builtin_character(
-        name_zh=name_zh, name_en=name_en, aliases=aliases
-    )
-    if direct_builtin is not None:
-        name_zh = direct_builtin["name_zh"]
-        name_en = direct_builtin["name_en"]
-        fran_zh = direct_builtin["franchise_zh"]
-        fran_en = direct_builtin["franchise_en"]
-        aliases = list(dict.fromkeys([q, name_zh, name_en] + list(direct_builtin.get("aliases") or [])))
-
     matched_local = None if force_civitai else _deterministic_match_local(name_zh, name_en, aliases, local_chars)
 
-    # Normalize name & check aliases via fast text-only LLM ONLY when neither local nor built-in matched (saves 100% tokens!)
-    if matched_local is None and direct_builtin is None:
+    # Normalize name & check aliases via fast text-only LLM ONLY when local didn't match
+    if matched_local is None:
         try:
             prompt = _MANUAL_NAME_NORMALIZE_PROMPT.format(
                 user_query=q,
@@ -1287,203 +1219,3 @@ def lookup_character_by_name(
         "elapsed_sec": round(time.perf_counter() - t0, 2),
         "report": rep,
     }
-
-
-# ---------------------------------------------------------------------------
-# Loosely-Coupled External Character & Outfit Library Bridge (JSON / CSV / Local Plugins)
-# Built-in 136 characters ALWAYS stay highest priority ("⭐ 精品档")!
-# ---------------------------------------------------------------------------
-
-def _normalize_external_char_record(raw: Dict[str, Any], source_label: str, idx: int) -> Optional[Dict[str, Any]]:
-    name_zh = str(raw.get("name_zh") or raw.get("name") or raw.get("名称") or raw.get("角色") or "").strip()
-    name_en = str(raw.get("name_en") or raw.get("english") or raw.get("英文名") or "").strip()
-    id_anchor = str(raw.get("identity_anchor") or raw.get("prompt") or raw.get("prompt_en") or raw.get("提示词") or raw.get("tags") or "").strip()
-    if not (name_zh or name_en) or not id_anchor:
-        return None
-    outfit_anchor = str(raw.get("outfit_anchor") or raw.get("outfit") or raw.get("服装") or "").strip()
-    fran_zh = str(raw.get("franchise_zh") or raw.get("franchise") or raw.get("series") or raw.get("作品") or "外置扩展库").strip()
-    fran_en = str(raw.get("franchise_en") or "").strip()
-    aliases_raw = raw.get("aliases") or raw.get("别名") or []
-    if isinstance(aliases_raw, str):
-        aliases = [x.strip() for x in re.split(r"[,，;/|]+", aliases_raw) if x.strip()]
-    elif isinstance(aliases_raw, list):
-        aliases = [str(x).strip() for x in aliases_raw if str(x).strip()]
-    else:
-        aliases = []
-    cid = str(raw.get("id") or f"ext_ch_{idx}_{re.sub(r'[^a-zA-Z0-9]+', '_', (name_en or name_zh).lower())[:24]}").strip()
-    danbooru_tag = str(raw.get("danbooru_tag") or name_en.lower().replace(" ", "_")).strip()
-    hair_eye_lock = str(raw.get("hair_eye_lock") or id_anchor[:72]).strip()
-    return {
-        "id": cid,
-        "name_zh": name_zh or name_en,
-        "name_en": name_en or name_zh,
-        "franchise_zh": fran_zh,
-        "franchise_en": fran_en,
-        "group": fran_zh,
-        "fidelity": "external",
-        "fidelity_label": "外置扩展",
-        "danbooru_tag": danbooru_tag,
-        "aliases": list(dict.fromkeys([name_zh, name_en] + aliases)),
-        "identity_anchor": id_anchor,
-        "outfit_anchor": outfit_anchor,
-        "hair_eye_lock": hair_eye_lock,
-        "prompt_with_outfit": f"{id_anchor}, {outfit_anchor}" if outfit_anchor else id_anchor,
-        "prompt_identity_only": id_anchor,
-        "source": source_label,
-    }
-
-
-def load_external_characters() -> Tuple[List[Dict[str, Any]], List[str]]:
-    """
-    Zero-hard-dependency external character bridge:
-      1) Reads user-imported JSON/CSV files from ComfyUI/user/default/ComfyUI-RefStyleLoRA/external_libraries/
-      2) Optionally probes sibling ComfyUI custom_nodes wildcards/character JSONs if present (read-only, silent skip).
-    Deduplicates against Built-in 136 so Built-in curated characters ALWAYS remain priority #1.
-    """
-    lib_dir = config_manager.get_external_library_dir()
-    items: List[Dict[str, Any]] = []
-    sources: List[str] = []
-    seen_keys = set()
-
-    for bc in builtin_characters.BUILTIN_NATIVE_CHARACTERS:
-        for k in (bc.get("name_zh"), bc.get("name_en")):
-            if k:
-                seen_keys.add(str(k).strip().lower())
-
-    def _ingest_file(path: Path, src_tag: str) -> int:
-        added = 0
-        low = path.name.lower()
-        if any(k in low for k in ("outfit", "服装", "cloth")) and "char" not in low and "角色" not in low:
-            return 0
-        try:
-            if path.suffix.lower() == ".json":
-                data = json.loads(path.read_text(encoding="utf-8"))
-                rows = []
-                if isinstance(data, dict) and isinstance(data.get("characters"), list):
-                    rows = data["characters"]
-                elif isinstance(data, list):
-                    rows = data
-                for idx, row in enumerate(rows):
-                    if not isinstance(row, dict):
-                        continue
-                    rec = _normalize_external_char_record(row, src_tag, idx)
-                    if not rec:
-                        continue
-                    k1 = rec["name_zh"].lower()
-                    k2 = rec["name_en"].lower()
-                    if k1 in seen_keys or k2 in seen_keys:
-                        continue
-                    seen_keys.add(k1)
-                    seen_keys.add(k2)
-                    items.append(rec)
-                    added += 1
-            elif path.suffix.lower() == ".csv":
-                text = path.read_text(encoding="utf-8-sig")
-                for idx, row in enumerate(csv.DictReader(io.StringIO(text))):
-                    rec = _normalize_external_char_record(dict(row), src_tag, idx)
-                    if not rec:
-                        continue
-                    k1 = rec["name_zh"].lower()
-                    k2 = rec["name_en"].lower()
-                    if k1 in seen_keys or k2 in seen_keys:
-                        continue
-                    seen_keys.add(k1)
-                    seen_keys.add(k2)
-                    items.append(rec)
-                    added += 1
-        except Exception:
-            return 0
-        return added
-
-    for path in sorted(lib_dir.glob("*")):
-        if path.is_file() and path.suffix.lower() in (".json", ".csv"):
-            n = _ingest_file(path, f"external:{path.name}")
-            if n > 0:
-                sources.append(f"{path.name} ({n})")
-
-    try:
-        custom_nodes_root = config_manager.PLUGIN_DIR.parent
-        for cand_rel in (
-            "ComfyUI-RefStyleLoRA-CharPack/characters.json",
-            "comfyui-character-prompts/characters.json",
-        ):
-            cp = custom_nodes_root / cand_rel
-            if cp.is_file():
-                n = _ingest_file(cp, f"plugin:{cp.parent.name}")
-                if n > 0:
-                    sources.append(f"{cp.parent.name} ({n})")
-    except Exception:
-        pass
-
-    return items, sources
-
-
-def import_external_library_content(
-    filename: str,
-    content_text: str,
-    lib_type: str = "auto",
-) -> Dict[str, Any]:
-    """Validate & persist a user-imported JSON or CSV external character/outfit library."""
-    raw_name = Path(str(filename or "custom_library.json").replace("\\", "/")).name
-    stem = re.sub(r"[^a-zA-Z0-9_\-\u4e00-\u9fff]+", "_", Path(raw_name).stem).strip("_")[:48] or "custom_library"
-    ext = Path(raw_name).suffix.lower()
-    if ext not in (".json", ".csv"):
-        return {"ok": False, "error": "仅支持导入 .json 或 .csv 格式的角色/服装词库文件。"}
-    text = str(content_text or "").strip()
-    if not text:
-        return {"ok": False, "error": "导入文件内容为空。"}
-    if len(text.encode("utf-8")) > 4 * 1024 * 1024:
-        return {"ok": False, "error": "词库文件不能超过 4 MB。"}
-
-    if ext == ".json":
-        try:
-            json.loads(text)
-        except Exception as e:
-            return {"ok": False, "error": f"JSON 格式校验失败：{e}"}
-
-    prefix = ""
-    lt = str(lib_type or "auto").strip().lower()
-    if lt == "outfit" and "outfit" not in stem.lower() and "服装" not in stem:
-        prefix = "outfits_"
-    elif lt == "character" and "char" not in stem.lower() and "角色" not in stem:
-        prefix = "chars_"
-
-    out_path = config_manager.get_external_library_dir() / f"{prefix}{stem}{ext}"
-    out_path.write_text(text, encoding="utf-8")
-
-    ext_chars, _ = load_external_characters()
-    try:
-        from . import outfit_presets
-    except ImportError:
-        import outfit_presets  # type: ignore
-    outfits_info = outfit_presets.list_outfits_for_ui()
-
-    return {
-        "ok": True,
-        "saved_filename": out_path.name,
-        "external_character_count": len(ext_chars),
-        "external_outfit_count": outfits_info["external_count"],
-        "message": f"✅ 已成功导入外置词库「{out_path.name}」（当前外置角色 {len(ext_chars)} 位 · 外置服装 {outfits_info['external_count']} 套）！",
-    }
-
-
-def list_all_characters_for_ui() -> Dict[str, Any]:
-    """Return Built-in 136 curated characters (Priority #1) + external bridged characters."""
-    base = builtin_characters.list_builtin_characters_for_ui()
-    ext_chars, ext_sources = load_external_characters()
-    if not ext_chars:
-        base["external_count"] = 0
-        base["external_sources"] = []
-        return base
-    merged_items = list(base.get("items") or []) + ext_chars
-    franchises = list(base.get("franchises") or [])
-    for c in ext_chars:
-        g = c.get("group") or "外置扩展库"
-        if g not in franchises:
-            franchises.append(g)
-    base["items"] = merged_items
-    base["franchises"] = franchises
-    base["external_count"] = len(ext_chars)
-    base["external_sources"] = ext_sources
-    base["total"] = len(merged_items)
-    return base

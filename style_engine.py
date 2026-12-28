@@ -2036,28 +2036,11 @@ def render_hd_candidate_sheet(
     font_main = _load_ui_font(16)
     font_sub = _load_ui_font(13)
 
-    # Lazy import benchmark_engine to avoid circular import at startup
-    bench_resolver = None
-    try:
-        from . import benchmark_engine as _be
-        bench_resolver = _be.resolve_benchmark_path
-    except Exception:
-        try:
-            import benchmark_engine as _be  # type: ignore
-            bench_resolver = _be.resolve_benchmark_path
-        except Exception:
-            bench_resolver = None
-
     for idx, c in enumerate(items):
         r, col = divmod(idx, cols)
         x = pad + col * (tw + pad)
         y = pad + r * (th + lbl_h + pad)
-        b_path = None
-        if bench_resolver is not None:
-            bp = bench_resolver(profile_name or "default_style", str(c.get("filename") or c.get("rel_path") or ""))
-            if bp is not None:
-                b_path = str(bp)
-        tile, mode_tag = _load_multi_sample_tile_pil(c.get("preview_paths") or [], (tw, th), benchmark_path=b_path)
+        tile, mode_tag = _load_multi_sample_tile_pil(c.get("preview_paths") or [], (tw, th), benchmark_path=None)
         sheet.paste(tile, (x, y))
         draw.rectangle([x, y, x + tw, y + th], outline=(251, 191, 36) if mode_tag == "基准" else (120, 150, 210), width=2)
         badge_txt = f"[{tile_prefix}{idx + 1}" + (f"·{mode_tag}" if mode_tag else "") + "]"

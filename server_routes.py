@@ -30,16 +30,12 @@ from aiohttp import web
 from PIL import Image
 
 try:
-    from . import benchmark_engine, builtin_characters, character_engine, civitai_fallback, config_manager, gallery_engine, memory_engine, outfit_presets, prompt_engine, self_check, studio_engine, style_engine
+    from . import character_engine, civitai_fallback, config_manager, memory_engine, prompt_engine, self_check, studio_engine, style_engine
 except ImportError:
-    import benchmark_engine  # type: ignore
-    import builtin_characters  # type: ignore
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
     import config_manager  # type: ignore
-    import gallery_engine  # type: ignore
     import memory_engine  # type: ignore
-    import outfit_presets  # type: ignore
     import prompt_engine  # type: ignore
     import self_check  # type: ignore
     import studio_engine  # type: ignore
@@ -363,22 +359,19 @@ async def handle_status(request: web.Request) -> web.Response:
                 "version": config_manager.PLUGIN_VERSION,
                 "online_only": True,
                 "features": [
+                    "tela_4step_workbench",
+                    "character_span_highlight",
                     "civitai_1click_install",
                     "visual_diff_refine",
-                    "multi_image_director",
-                    "style_gallery_modal",
                     "analysis_hash_cache",
                     "prompt_lora_purifier",
                     "local_lmstudio_preset",
-                    "outfits_45",
-                    "external_library_bridge",
                     "fewshot_memory",
-                    "benchmark_covers",
-                    "hd_precision_mode",
+                    "always_hd_precision",
+                    "permanent_100_civitai_compare",
                     "dual_provider_routing",
                     "env_self_check",
                     "minimal_workflows",
-                    "unlimited_outfit_gacha",
                     "qa_civitai_gap_search",
                     "concurrent_3way_match",
                     "async_civitai_nonblocking",
@@ -386,13 +379,12 @@ async def handle_status(request: web.Request) -> web.Response:
                     "auto_refine_loop",
                     "history_snapshot_stack",
                     "pitfall_sweetspot_memory",
-                    "corridor_pack_share",
+                    "lora_conflict_audit",
                 ],
-                "gallery_counts": gallery_engine.get_gallery_counts(),
                 "memory_summary": {
                     k: v for k, v in memory_engine.list_memory_summary().items() if k != "items"
                 },
-                "outfit_count": outfit_presets.list_outfits_for_ui().get("total", 45),
+                "has_companion_refdirector": (config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector").is_dir(),
                 "dual_provider": {
                     "style_provider_override": str(cfg_safe.get("style_provider_override") or ""),
                     "character_provider_override": str(cfg_safe.get("character_provider_override") or ""),
@@ -407,12 +399,6 @@ async def handle_status(request: web.Request) -> web.Response:
                     "thinking_mode": cfg_safe.get("thinking_mode", "high"),
                 },
                 "catalog_linkage": style_engine.get_catalog_linkage_status(),
-                "builtin_character_count": len(builtin_characters.BUILTIN_NATIVE_CHARACTERS),
-                "builtin_character_counts": {
-                    "total": len(builtin_characters.BUILTIN_NATIVE_CHARACTERS),
-                    "high": sum(1 for c in builtin_characters.BUILTIN_NATIVE_CHARACTERS if c.get("fidelity", "high") == "high"),
-                    "medium": sum(1 for c in builtin_characters.BUILTIN_NATIVE_CHARACTERS if c.get("fidelity") == "medium"),
-                },
                 "profiles": style_engine.list_profiles(),
                 "base_models": civitai_fallback.CIVITAI_BASE_MODELS,
                 "base_model_presets": config_manager.BASE_MODEL_PRESETS,
@@ -568,7 +554,7 @@ async def handle_match(request: web.Request) -> web.Response:
     read_png_metadata = bool(body.get("read_png_metadata", False))
     enable_character_match = bool(body.get("enable_character_match", True))
     force_refresh = bool(body.get("force_refresh", False))
-    hd_precision_mode = bool(body.get("hd_precision_mode", False))
+    hd_precision_mode = bool(body.get("hd_precision_mode", True))
     defer_civitai = bool(body.get("defer_civitai", False))
     include_prompt_reverse = bool(body.get("include_prompt_reverse", False))
     rev_style_mode = str(body.get("style_mode") or base_spec.get("default_prompt_mode") or "natural_en").strip()
@@ -579,13 +565,14 @@ async def handle_match(request: web.Request) -> web.Response:
     rev_extra_instruction = str(body.get("extra_instruction") or "").strip()
     style_provider_eff = provider_override or str(cfg_default.get("style_provider_override") or "").strip() or None
     char_provider_eff = provider_override or str(cfg_default.get("character_provider_override") or "").strip() or None
-    coverage_threshold_mode = str(body.get("coverage_threshold_mode") or "auto").strip().lower()
+    skip_civitai = bool(body.get("skip_civitai", False))
+    coverage_threshold_mode = str(body.get("coverage_threshold_mode") or "manual").strip().lower()
     if coverage_threshold_mode not in ("auto", "manual"):
-        coverage_threshold_mode = "auto"
+        coverage_threshold_mode = "manual"
     try:
-        coverage_threshold = max(0, min(100, int(body.get("coverage_threshold", 65))))
+        coverage_threshold = 0 if skip_civitai else max(0, min(100, int(body.get("coverage_threshold", 100))))
     except Exception:
-        coverage_threshold = 65
+        coverage_threshold = 0 if skip_civitai else 100
 
     def _run_sync() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
@@ -780,18 +767,43 @@ async def handle_match(request: web.Request) -> web.Response:
                     defer_civitai=defer_civitai,
                 )
 
-            # Merge matched LoRA triggers cleanly onto concurrent reversed prompt + re-apply LoRA-first purifier
+            # Merge matched LoRA triggers cleanly onto concurrent reversed prompt + keep character highlight segments synced!
             if rev_res and rev_res.get("ok") and rev_res.get("prompt"):
                 trigs = str(local_res.get("trigger_prompt") or "").strip()
+                raw_segs = rev_res.get("prompt_segments") if isinstance(rev_res.get("prompt_segments"), list) else []
                 p_txt = str(rev_res["prompt"]).strip()
+                # Re-reconstruct with markers if we need to re-purify against newly matched triggers
                 if rev_lora_first_purify and (local_res.get("matches") or []):
-                    p_txt, hits = prompt_engine.purify_prompt_for_loras(p_txt, triggers=trigs, style_mode=rev_style_mode)
-                    rev_res["purified_medium"] = True
-                    rev_res["stripped_medium_hits"] = int(rev_res.get("stripped_medium_hits") or 0) + hits
+                    if raw_segs:
+                        marked = "".join(
+                            f"[[CHAR]]{s.get('text', '')}[[/CHAR]]" if s.get("is_char") else str(s.get("text", ""))
+                            for s in raw_segs
+                        )
+                        p_txt, raw_segs, c_spans, span_src, hits = prompt_engine.parse_and_purify_character_segments(
+                            marked,
+                            triggers=trigs,
+                            style_mode=rev_style_mode,
+                            purify=True,
+                            allow_char_spans=True,
+                        )
+                        rev_res["prompt_segments"] = raw_segs
+                        rev_res["character_spans"] = c_spans
+                        rev_res["char_span_source"] = span_src
+                        rev_res["purified_medium"] = True
+                        rev_res["stripped_medium_hits"] = int(rev_res.get("stripped_medium_hits") or 0) + hits
+                    else:
+                        p_txt, hits = prompt_engine.purify_prompt_for_loras(p_txt, triggers=trigs, style_mode=rev_style_mode)
+                        rev_res["purified_medium"] = True
+                        rev_res["stripped_medium_hits"] = int(rev_res.get("stripped_medium_hits") or 0) + hits
                 if trigs:
                     to_add = [t.strip() for t in trigs.split(",") if t.strip() and t.strip().lower() not in p_txt.lower()]
                     if to_add:
-                        p_txt = f"{', '.join(to_add)}, {p_txt}"
+                        prefix = f"{', '.join(to_add)}, "
+                        p_txt = f"{prefix}{p_txt}"
+                        if isinstance(rev_res.get("prompt_segments"), list) and rev_res["prompt_segments"]:
+                            rev_res["prompt_segments"] = prompt_engine._merge_adjacent_segments(
+                                [{"text": prefix, "is_char": False}] + list(rev_res["prompt_segments"])
+                            )
                 rev_res["prompt"] = p_txt
 
             payload = _serialize_match_for_ui(local_res)
@@ -845,6 +857,7 @@ async def handle_prompt_reverse(request: web.Request) -> web.Response:
     strip_outfit = bool(body.get("strip_outfit", False))
     aspect_id = str(body.get("aspect_id") or "").strip()
     framing_hint = str(body.get("framing_hint") or "").strip()
+    mark_character_spans = bool(body.get("mark_character_spans", True))
 
     def _run_rev() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
@@ -863,6 +876,7 @@ async def handle_prompt_reverse(request: web.Request) -> web.Response:
                 strip_outfit=strip_outfit,
                 aspect_id=aspect_id,
                 framing_hint=framing_hint,
+                mark_character_spans=mark_character_spans,
             )
             r["token_usage"] = tracker.snapshot()
             return r
@@ -929,6 +943,35 @@ async def handle_prompt_optimize(request: web.Request) -> web.Response:
             civitai_fallback.reset_current_token_tracker(tok)
 
     res = await asyncio.to_thread(_run_opt)
+    return web.json_response(res)
+
+
+async def handle_lora_conflict_audit(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+
+    active_loras = body.get("active_loras") if isinstance(body.get("active_loras"), list) else []
+    gen_mode = str(body.get("gen_mode") or "replicate").strip()
+    mood_override = str(body.get("mood_override") or "auto").strip()
+    strip_outfit = bool(body.get("strip_outfit", False))
+    has_custom_outfit = bool(body.get("has_custom_outfit", False))
+    fine_expression = bool(body.get("fine_expression", True))
+    lore_hint = str(body.get("lore_hint") or "").strip()
+    max_total_style_weight = float(body.get("max_total_style_weight", 3.50) or 3.50)
+    res = prompt_engine.audit_lora_conflicts(
+        active_loras,
+        gen_mode=gen_mode,
+        mood_override=mood_override,
+        strip_outfit=strip_outfit,
+        has_custom_outfit=has_custom_outfit,
+        fine_expression=fine_expression,
+        lore_hint=lore_hint,
+        max_total_style_weight=max_total_style_weight,
+    )
     return web.json_response(res)
 
 
@@ -1137,214 +1180,6 @@ async def handle_refine_diff(request: web.Request) -> web.Response:
         return _json_err(str(e), status=500)
 
 
-async def handle_director_compose(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-
-    style_b64 = str(body.get("style_image_b64") or "").strip()
-    if not style_b64:
-        return _json_err("请先放入「图 A · 画风参考图」。")
-    try:
-        style_im = _decode_b64_pil(style_b64)
-        comp_im = _decode_b64_pil(body["comp_image_b64"]) if str(body.get("comp_image_b64") or "").strip() else None
-        char_im = _decode_b64_pil(body["char_image_b64"]) if str(body.get("char_image_b64") or "").strip() else None
-    except Exception as e:
-        return _json_err(f"导演台参考图解码失败：{e}")
-
-    def _run_dir() -> Dict[str, Any]:
-        tracker = civitai_fallback.TokenUsageTracker()
-        tok = civitai_fallback.set_current_token_tracker(tracker)
-        try:
-            r = studio_engine.multi_image_director_compose(
-                style_im,
-                comp_image=comp_im,
-                char_image=char_im,
-                keep_char_outfit=bool(body.get("keep_char_outfit", True)),
-                active_character_prompt=str(body.get("active_character_prompt") or ""),
-                triggers=str(body.get("triggers") or ""),
-                director_note=str(body.get("director_note") or ""),
-                framing_instruction=str(body.get("framing_instruction") or ""),
-                style_mode=str(body.get("style_mode") or "natural_en"),
-                run_style_match=bool(body.get("run_style_match", True)),
-                enable_character_match=bool(body.get("enable_character_match", True)),
-                profile_name=str(body.get("profile_name") or ""),
-                base_model=str(body.get("base_model") or "krea2"),
-                custom_base_model=str(body.get("custom_base_model") or ""),
-                max_loras=int(body.get("max_loras", 8)),
-                max_single_weight=float(body.get("max_single_weight", 1.00)),
-                max_total_weight=float(body.get("max_total_weight", 3.50)),
-                slot_exclusive=bool(body.get("slot_exclusive", True)),
-                exclude_loras=str(body.get("exclude_loras") or ""),
-                ar_tier=str(body.get("ar_tier") or "1k"),
-                provider_override=str(body.get("provider_override") or "").strip() or None,
-            )
-            out: Dict[str, Any] = {
-                "ok": True,
-                "decoupled_plan": r["decoupled_plan"],
-                "composed_prompt": r["composed_prompt"],
-                "style_mode": r["style_mode"],
-                "recommended_aspect": r["recommended_aspect"],
-                "elapsed_sec": r["elapsed_sec"],
-                "token_usage": tracker.snapshot(),
-            }
-            if r.get("style_match") is not None:
-                sm = _serialize_match_for_ui(r["style_match"])
-                sm["civitai"] = r.get("civitai") or {}
-                if r.get("character_match") is not None:
-                    sm["character_match"] = r["character_match"]
-                out["match_payload"] = sm
-            elif r.get("character_match") is not None:
-                out["character_match"] = r["character_match"]
-            return out
-        finally:
-            civitai_fallback.reset_current_token_tracker(tok)
-
-    try:
-        res = await asyncio.to_thread(_run_dir)
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_gallery_list(request: web.Request) -> web.Response:
-    try:
-        res = await asyncio.to_thread(gallery_engine.list_gallery_for_ui)
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_gallery_thumb(request: web.Request) -> web.Response:
-    scope = str(request.match_info.get("scope") or "").strip()
-    filename = str(request.match_info.get("filename") or "").strip()
-    target = gallery_engine.resolve_gallery_thumb_path(scope, filename)
-    if target is None:
-        return web.Response(status=404, text="gallery thumb not found")
-    return web.FileResponse(
-        path=target,
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
-
-
-async def handle_gallery_parse_preview(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-    img_b64 = str(body.get("image_b64") or "").strip()
-    if not img_b64:
-        return _json_err("请先拖入或选择一张图片。")
-    strip_char = bool(body.get("strip_character_loras", True))
-    try:
-        res = await asyncio.to_thread(gallery_engine.parse_uploaded_image_metadata, img_b64, strip_char)
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(f"元数据解析失败：{e}", status=400)
-
-
-async def handle_gallery_add(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-    img_b64 = str(body.get("image_b64") or "").strip()
-    if not img_b64:
-        return _json_err("请先拖入或选择一张图片。")
-    try:
-        res = await asyncio.to_thread(
-            gallery_engine.add_user_gallery_card,
-            img_b64,
-            title=str(body.get("title") or ""),
-            category=str(body.get("category") or "电影光影与胶片"),
-            summary=str(body.get("summary") or ""),
-            tags=body.get("tags") if isinstance(body.get("tags"), list) else None,
-            strip_character_loras=bool(body.get("strip_character_loras", True)),
-            custom_prompt=str(body.get("custom_prompt") or ""),
-            custom_loras=body.get("custom_loras") if isinstance(body.get("custom_loras"), list) else None,
-            base_model=str(body.get("base_model") or ""),
-        )
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(f"收藏到风格走廊失败：{e}", status=400)
-
-
-async def handle_gallery_delete_user(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    card_id = str(request.match_info.get("card_id") or "").strip()
-    try:
-        res = await asyncio.to_thread(gallery_engine.delete_user_gallery_card, card_id)
-        if not res.get("ok"):
-            return _json_err(res.get("error") or "删除失败", status=404)
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_builtin_characters(request: web.Request) -> web.Response:
-    try:
-        data = character_engine.list_all_characters_for_ui()
-        return web.json_response({"ok": True, **data})
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_outfits_list(request: web.Request) -> web.Response:
-    try:
-        return web.json_response(outfit_presets.list_outfits_for_ui())
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_outfits_generate(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-
-    def _run_gen() -> Dict[str, Any]:
-        tracker = civitai_fallback.TokenUsageTracker()
-        tok = civitai_fallback.set_current_token_tracker(tracker)
-        try:
-            res = outfit_presets.generate_unlimited_outfit(
-                str(body.get("theme_id") or "daily"),
-                custom_hint=str(body.get("custom_hint") or ""),
-                character_hint=str(body.get("character_hint") or ""),
-                base_model=str(body.get("base_model") or "krea2"),
-                style_mode=str(body.get("style_mode") or "natural_en"),
-                avoid_recent=body.get("avoid_recent") if isinstance(body.get("avoid_recent"), list) else None,
-                use_api=bool(body.get("use_api", True)),
-                provider_override=str(body.get("provider_override") or "").strip() or None,
-            )
-            res["token_usage"] = tracker.snapshot()
-            return res
-        finally:
-            civitai_fallback.reset_current_token_tracker(tok)
-
-    try:
-        res = await asyncio.to_thread(_run_gen)
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
 async def handle_civitai_search_async(request: web.Request) -> web.Response:
     try:
         body = await request.json()
@@ -1421,72 +1256,6 @@ async def handle_civitai_search_async(request: web.Request) -> web.Response:
         return _json_err(str(e), status=500)
 
 
-async def handle_gallery_find_missing_lora(request: web.Request) -> web.Response:
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-    fn = str(body.get("filename") or "").strip()
-    if not fn:
-        return _json_err("缺少缺失 LoRA 文件名。")
-    try:
-        res = await asyncio.to_thread(
-            studio_engine.find_missing_lora_on_civitai,
-            fn,
-            display_name=str(body.get("display_name") or ""),
-            base_model=str(body.get("base_model") or "krea2"),
-            custom_base_model=str(body.get("custom_base_model") or ""),
-        )
-        return web.json_response(res)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_gallery_export_pack(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    pack_name = str(request.query.get("name") or "").strip()
-    raw_ids = str(request.query.get("ids") or "").strip()
-    card_ids = [x.strip() for x in raw_ids.split(",") if x.strip()] if raw_ids else None
-    try:
-        data, fname, count = await asyncio.to_thread(gallery_engine.export_user_gallery_pack, card_ids, pack_name)
-        from urllib.parse import quote as _url_quote
-        headers = {
-            "Content-Disposition": f"attachment; filename=\"refstyle_pack.refstyle.zip\"; filename*=UTF-8''{_url_quote(fname)}",
-            "X-RefStyle-Card-Count": str(count),
-        }
-        return web.Response(body=data, content_type="application/zip", headers=headers)
-    except ValueError as ve:
-        return _json_err(str(ve), status=400)
-    except Exception as e:
-        return _json_err(str(e), status=500)
-
-
-async def handle_gallery_import_pack(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        ct = str(request.content_type or "").lower()
-        if "json" in ct:
-            body = await request.json()
-            raw_b64 = str((body or {}).get("pack_b64") or "").strip()
-            if "base64," in raw_b64:
-                raw_b64 = raw_b64.split("base64,", 1)[1]
-            zip_bytes = base64.b64decode(raw_b64)
-        else:
-            zip_bytes = await request.read()
-    except Exception as e:
-        return _json_err(f"读取分享包数据失败：{e}", status=400)
-    res = await asyncio.to_thread(gallery_engine.import_user_gallery_pack, zip_bytes)
-    if not res.get("ok"):
-        return _json_err(res.get("error") or "导入失败", status=400)
-    return web.json_response(res)
-
-
 async def handle_memory_constraints(request: web.Request) -> web.Response:
     bm = str(request.query.get("base_model") or "krea2").strip()
     try:
@@ -1531,27 +1300,6 @@ async def handle_memory_delete_pitfall(request: web.Request) -> web.Response:
     return web.json_response(res)
 
 
-async def handle_external_library_import(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-    res = await asyncio.to_thread(
-        character_engine.import_external_library_content,
-        str(body.get("filename") or "custom.json"),
-        str(body.get("content") or ""),
-        str(body.get("lib_type") or "auto"),
-    )
-    if not res.get("ok"):
-        return _json_err(res.get("error") or "导入失败", status=400)
-    return web.json_response(res)
-
-
 async def handle_memory_list(request: web.Request) -> web.Response:
     try:
         return web.json_response(memory_engine.list_memory_summary())
@@ -1591,48 +1339,6 @@ async def handle_memory_delete(request: web.Request) -> web.Response:
     res = await asyncio.to_thread(memory_engine.delete_verified_recipe, mem_id)
     if not res.get("ok"):
         return _json_err(res.get("error") or "删除失败", status=404)
-    return web.json_response(res)
-
-
-async def handle_benchmark_status(request: web.Request) -> web.Response:
-    prof = str(request.query.get("profile_name") or "").strip()
-    bm = str(request.query.get("base_model") or "krea2").strip()
-    cbm = str(request.query.get("custom_base_model") or "").strip()
-    res = await asyncio.to_thread(benchmark_engine.get_benchmark_status, prof, bm, cbm)
-    return web.json_response(res)
-
-
-async def handle_benchmark_save_capture(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            return _json_err("请求体必须是 JSON 对象")
-    except Exception:
-        return _json_err("无效的 JSON 请求体")
-    res = await asyncio.to_thread(
-        benchmark_engine.save_benchmark_capture,
-        str(body.get("profile_name") or "default_style"),
-        str(body.get("lora_filename") or ""),
-        str(body.get("image_b64") or ""),
-    )
-    if not res.get("ok"):
-        return _json_err(res.get("error") or "保存基准封面失败", status=400)
-    return web.json_response(res)
-
-
-async def handle_benchmark_clear(request: web.Request) -> web.Response:
-    blocked = _check_loopback(request)
-    if blocked is not None:
-        return blocked
-    try:
-        body = await request.json()
-        prof = str(body.get("profile_name") or "default_style") if isinstance(body, dict) else "default_style"
-    except Exception:
-        prof = "default_style"
-    res = await asyncio.to_thread(benchmark_engine.clear_benchmarks, prof)
     return web.json_response(res)
 
 
@@ -1686,33 +1392,18 @@ def register_routes() -> bool:
         routes.post("/refstyle/download_lora")(handle_download_lora)
         routes.get("/refstyle/download_status")(handle_download_status)
         routes.post("/refstyle/refine_diff")(handle_refine_diff)
-        routes.post("/refstyle/director_compose")(handle_director_compose)
         routes.post("/refstyle/match")(handle_match)
         routes.post("/refstyle/civitai_search_async")(handle_civitai_search_async)
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)
         routes.post("/refstyle/prompt_optimize")(handle_prompt_optimize)
+        routes.post("/refstyle/lora_conflict_audit")(handle_lora_conflict_audit)
         routes.post("/refstyle/character_lookup")(handle_character_lookup)
-        routes.get("/refstyle/builtin_characters")(handle_builtin_characters)
-        routes.get("/refstyle/outfits")(handle_outfits_list)
-        routes.post("/refstyle/outfits/generate")(handle_outfits_generate)
-        routes.post("/refstyle/external_library/import")(handle_external_library_import)
         routes.get("/refstyle/memory/list")(handle_memory_list)
         routes.post("/refstyle/memory/save")(handle_memory_save)
         routes.delete("/refstyle/memory/{mem_id}")(handle_memory_delete)
         routes.get("/refstyle/memory/constraints")(handle_memory_constraints)
         routes.post("/refstyle/memory/flag_pitfall")(handle_memory_flag_pitfall)
         routes.delete("/refstyle/memory/pitfall/{pitfall_id}")(handle_memory_delete_pitfall)
-        routes.get("/refstyle/benchmark/status")(handle_benchmark_status)
-        routes.post("/refstyle/benchmark/save_capture")(handle_benchmark_save_capture)
-        routes.post("/refstyle/benchmark/clear")(handle_benchmark_clear)
-        routes.get("/refstyle/gallery/list")(handle_gallery_list)
-        routes.get("/refstyle/gallery/thumb/{scope}/{filename}")(handle_gallery_thumb)
-        routes.post("/refstyle/gallery/parse_preview")(handle_gallery_parse_preview)
-        routes.post("/refstyle/gallery/add")(handle_gallery_add)
-        routes.delete("/refstyle/gallery/user/{card_id}")(handle_gallery_delete_user)
-        routes.post("/refstyle/gallery/find_missing_lora")(handle_gallery_find_missing_lora)
-        routes.get("/refstyle/gallery/export_pack")(handle_gallery_export_pack)
-        routes.post("/refstyle/gallery/import_pack")(handle_gallery_import_pack)
         routes.get("/refstyle/self_check")(handle_self_check)
         routes.get("/refstyle/check_update")(handle_check_update)
         routes.get("/refstyle/preview")(handle_preview)

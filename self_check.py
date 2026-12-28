@@ -21,24 +21,16 @@ import requests
 
 try:
     from . import (
-        benchmark_engine,
-        character_engine,
         config_manager,
-        gallery_engine,
         memory_engine,
-        outfit_presets,
         style_engine,
     )
 except ImportError:
     _THIS_DIR = Path(__file__).resolve().parent
     if str(_THIS_DIR) not in sys.path:
         sys.path.insert(0, str(_THIS_DIR))
-    import benchmark_engine  # type: ignore
-    import character_engine  # type: ignore
     import config_manager  # type: ignore
-    import gallery_engine  # type: ignore
     import memory_engine  # type: ignore
-    import outfit_presets  # type: ignore
     import style_engine  # type: ignore
 
 _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
@@ -279,31 +271,23 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
     else:
         checks.append(_item("civitai_net", "C 站网络与代理", "ok", "已跳过联网探测（离线模式）。"))
 
-    # 5. Built-in assets, external bridge, Few-Shot memory & sibling linkage
+    # 5. Few-Shot memory flywheel & companion plugin linkage
     try:
-        gal = gallery_engine.get_gallery_counts()
-        chars = character_engine.list_all_characters_for_ui()
-        outfits = outfit_presets.list_outfits_for_ui()
         mem = memory_engine.list_memory_summary()
         link = style_engine.get_catalog_linkage_status()
-        bench = benchmark_engine.get_benchmark_status(
-            str(cfg_safe.get("default_profile") or "default_style"),
-            str(cfg_safe.get("default_base_model") or "krea2"),
-        )
-        link_txt = f"图鉴已联动({link.get('entries', 0)}款)" if link.get("linked") else "独立运行(未装图鉴插件)"
+        has_dir = (config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector").is_dir()
+        link_txt = f"图鉴已联动({link.get('entries', 0)}款)" if link.get("linked") else "独立运行(未装图鉴)"
+        dir_txt = "已安装姐妹插件 RefDirector(自动共享密钥)" if has_dir else "独立极简识风版"
         checks.append(
             _item(
                 "ecosystem",
-                "离线资产与记忆飞轮",
+                "实战记忆飞轮与生态联动",
                 "ok",
-                f"走廊 {gal['total_count']} 套（内置{gal['builtin_count']}+收藏{gal['user_count']}）｜"
-                f"角色 {chars['total']} 位（内置136+外置{chars.get('external_count', 0)}）｜"
-                f"换装 {outfits['total']} 套｜实战记忆 {mem['total_anchors']} 条｜"
-                f"基准封面 {bench['done_count']}/{bench['total_count']}｜{link_txt}",
+                f"永久超清精审 · 永久100%异步C站对比｜实战记忆 {mem['total_anchors']} 条（用户 {mem['user_memory_count']} 条）｜{link_txt}｜{dir_txt}",
             )
         )
     except Exception as e:
-        checks.append(_item("ecosystem", "离线资产与记忆飞轮", "warn", f"资产自检异常：{e}"))
+        checks.append(_item("ecosystem", "实战记忆飞轮与生态联动", "warn", f"生态自检异常：{e}"))
 
     err_cnt = sum(1 for x in checks if x["status"] == "err")
     warn_cnt = sum(1 for x in checks if x["status"] == "warn")

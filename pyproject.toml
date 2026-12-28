@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-refstyle-lora"
-description = "Pure-online multi-base-model ComfyUI AI Director Workbench (Krea 2 / MOSS-Image / NAI / Illustrious / NoobAI / Pony / Flux / SDXL / Z-Image / Custom · 0 VRAM): Speed/Director dual UI mode, 0-API cold start (72-card fullscreen visual style corridor + gacha/batch queue + 136 built-in characters + 45 outfit presets + external JSON/CSV library bridge), SHA256 0-token image cache, Ollama/LM Studio presets, LoRA-first prompt purifier, 6-dim physics+Few-Shot+HD 1v1 visual style review, Civitai 1-click install, visual diff auto-refine, multi-image director studio, starter workflows, and one-click environment self-check."
-version = "1.8.2"
+description = "Pure-online HD-precision multi-base-model ComfyUI Style & LoRA Recognition Workbench (v2.1.0 · 0 VRAM): Tela-style 4-step guided online workbench, always-on 1536px HD precision + permanent 100% async Civitai visual comparison leaderboard, colored character-span highlighting in reversed prompts for 1-click swap/copy, 11+ base models with tensor-key anti-cross-contamination, 3-way concurrent match, SHA256 0-token cache, 0-token LoRA conflict audit, visual diff auto-refine loop (90%->98%+), starter workflows & one-click self-check."
+version = "2.1.0"
 license = { text = "PolyForm-Strict-1.0.0" }
 authors = [{ name = "抖音 · 歳歳念知音" }]
 dependencies = ["requests>=2.31.0"]

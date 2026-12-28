@@ -142,9 +142,9 @@ class RefStyleLoRAMatcher:
                 "exclude_loras": ("STRING", {"default": "", "multiline": False}),
                 "custom_base_model": ("STRING", {"default": "", "multiline": False}),
                 "api_provider": (provider_choices, {"default": "default"}),
-                "coverage_threshold_mode": (["auto", "manual"], {"default": "auto"}),
-                "coverage_threshold": ("INT", {"default": 65, "min": 0, "max": 100, "step": 5}),
-                "hd_precision_mode": ("BOOLEAN", {"default": False}),
+                "coverage_threshold_mode": (["manual", "auto"], {"default": "manual"}),
+                "coverage_threshold": ("INT", {"default": 100, "min": 0, "max": 100, "step": 5}),
+                "hd_precision_mode": ("BOOLEAN", {"default": True}),
                 "lora_first_purify": ("BOOLEAN", {"default": True}),
             },
         }
@@ -167,9 +167,9 @@ class RefStyleLoRAMatcher:
         exclude_loras: str = "",
         custom_base_model: str = "",
         api_provider: str = "default",
-        coverage_threshold_mode: str = "auto",
-        coverage_threshold: int = 65,
-        hd_precision_mode: bool = False,
+        coverage_threshold_mode: str = "manual",
+        coverage_threshold: int = 100,
+        hd_precision_mode: bool = True,
         lora_first_purify: bool = True,
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)

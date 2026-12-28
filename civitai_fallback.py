@@ -2529,9 +2529,9 @@ def run_online_pipeline(
     manual_query: str = "",
     base_model: str = "",
     custom_base_model: str = "",
-    coverage_threshold_mode: str = "auto",
-    coverage_threshold: int = 65,
-    hd_precision_mode: bool = False,
+    coverage_threshold_mode: str = "manual",
+    coverage_threshold: int = 100,
+    hd_precision_mode: bool = True,
     defer_civitai: bool = False,
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """

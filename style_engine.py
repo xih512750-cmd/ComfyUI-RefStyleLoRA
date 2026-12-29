@@ -1470,7 +1470,7 @@ def _match_excluded(item: Dict[str, Any], exclude_tokens: Sequence[str]) -> bool
 def prepare_local_catalog(
     reference_image: Image.Image,
     profile_name: str = "default_style",
-    slot_exclusive: bool = True,
+    slot_exclusive: bool = False,
     exclude_loras: str = "",
     base_model: str = "krea2",
     custom_base_model: str = "",
@@ -1594,7 +1594,7 @@ def prepare_local_catalog(
         "base_model": base_spec["id"],
         "base_model_label": base_spec["display_name"],
         "base_model_mode": base_spec["mode"],
-        "slot_exclusive": slot_exclusive,
+        "slot_exclusive": False,
         "metadata_hit": False,
         "local_coverage": 0,
         "needs_fallback": len(catalog_items) == 0,

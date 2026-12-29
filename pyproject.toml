@@ -1,7 +1,7 @@
 [project]
 name = "comfyui-refstyle-lora"
-description = "Pure-online HD-precision multi-base-model ComfyUI Style & LoRA Recognition Workbench (v2.1.0 · 0 VRAM): Tela-style 4-step guided online workbench, always-on 1536px HD precision + permanent 100% async Civitai visual comparison leaderboard, colored character-span highlighting in reversed prompts for 1-click swap/copy, 11+ base models with tensor-key anti-cross-contamination, 3-way concurrent match, SHA256 0-token cache, 0-token LoRA conflict audit, visual diff auto-refine loop (90%->98%+), starter workflows & one-click self-check."
-version = "2.1.0"
+description = "Pure-online HD-precision multi-base-model ComfyUI Style & LoRA Recognition Workbench (v2.1.1 · 0 VRAM): guided 4-step online workbench, free-mix LoRA selection without slot locks, always-on 1536px HD precision + permanent 100% async Civitai visual comparison leaderboard, colored character-span highlighting in reversed prompts for 1-click swap/copy, 11+ base models with tensor-key anti-cross-contamination, 3-way concurrent match, SHA256 0-token cache, 0-token LoRA conflict audit, visual diff auto-refine loop (90%->98%+), starter workflows & one-click self-check."
+version = "2.1.1"
 license = { text = "PolyForm-Strict-1.0.0" }
 authors = [{ name = "抖音 · 歳歳念知音" }]
 dependencies = ["requests>=2.31.0"]

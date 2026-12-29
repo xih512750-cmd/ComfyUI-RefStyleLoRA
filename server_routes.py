@@ -56,8 +56,8 @@ def _compute_match_cache_key(
     profile_name: str,
     disk_sig: str,
     enable_character_match: bool,
-    slot_exclusive: bool,
-    max_loras: int,
+    slot_exclusive: bool = False,
+    max_loras: int = 8,
     max_single_weight: float,
     max_total_weight: float,
     exclude_loras: str,
@@ -316,7 +316,7 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
         "base_model": res.get("base_model", "krea2"),
         "base_model_label": res.get("base_model_label", "Krea 2"),
         "base_model_mode": res.get("base_model_mode", "lora"),
-        "slot_exclusive": bool(res.get("slot_exclusive", True)),
+        "slot_exclusive": False,
         "metadata_hit": bool(res.get("metadata_hit", False)),
         "local_coverage": int(res.get("local_coverage", 0)),
         "fit_score": float(res.get("fit_score", 0.0)),
@@ -359,7 +359,8 @@ async def handle_status(request: web.Request) -> web.Response:
                 "version": config_manager.PLUGIN_VERSION,
                 "online_only": True,
                 "features": [
-                    "tela_4step_workbench",
+                    "guided_4step_workbench",
+                    "free_mix_no_slot_lock",
                     "character_span_highlight",
                     "civitai_1click_install",
                     "visual_diff_refine",
@@ -544,7 +545,7 @@ async def handle_match(request: web.Request) -> web.Response:
     max_total_weight = float(body.get("max_total_weight", 3.50))
     min_weight = float(body.get("min_weight", 0.15))
     clip_weight_ratio = float(body.get("clip_weight_ratio", 0.6))
-    slot_exclusive = bool(body.get("slot_exclusive", True))
+    slot_exclusive = False
     weight_scale = float(body.get("weight_scale", 1.0))
     exclude_loras = str(body.get("exclude_loras") or "")
     civitai_base_model = str(base_spec.get("display_name") or base_spec.get("civitai_base") or "Krea 2").strip()

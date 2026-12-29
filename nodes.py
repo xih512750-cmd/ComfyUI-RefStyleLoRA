@@ -132,7 +132,6 @@ class RefStyleLoRAMatcher:
                 "max_total_weight": ("FLOAT", {"default": 3.50, "min": 0.30, "max": 5.00, "step": 0.05}),
                 "min_weight": ("FLOAT", {"default": 0.15, "min": 0.05, "max": 0.80, "step": 0.05}),
                 "clip_weight_ratio": ("FLOAT", {"default": 0.60, "min": 0.0, "max": 1.0, "step": 0.05}),
-                "slot_exclusive": ("BOOLEAN", {"default": True}),
                 "weight_scale": ("FLOAT", {"default": 1.00, "min": 0.10, "max": 2.00, "step": 0.05}),
                 "civitai_base_model": (civitai_fallback.CIVITAI_BASE_MODELS, {"default": "Krea 2"}),
             },
@@ -159,7 +158,6 @@ class RefStyleLoRAMatcher:
         max_total_weight: float,
         min_weight: float,
         clip_weight_ratio: float,
-        slot_exclusive: bool,
         weight_scale: float,
         civitai_base_model: str,
         clip: Any = None,
@@ -171,6 +169,7 @@ class RefStyleLoRAMatcher:
         coverage_threshold: int = 100,
         hd_precision_mode: bool = True,
         lora_first_purify: bool = True,
+        slot_exclusive: bool = False,
     ) -> Tuple[Any, Any, str, str, str, Any]:
         ref_pil = style_engine.comfy_tensor_to_pil(reference_image)
         eff_base = custom_base_model.strip() or civitai_base_model
@@ -197,7 +196,7 @@ class RefStyleLoRAMatcher:
         local_catalog = style_engine.prepare_local_catalog(
             ref_pil,
             profile_name=profile_name,
-            slot_exclusive=slot_exclusive,
+            slot_exclusive=False,
             exclude_loras=exclude_loras,
             base_model=eff_base,
             custom_base_model=custom_base_model,
@@ -212,7 +211,7 @@ class RefStyleLoRAMatcher:
             max_total_weight=max_total_weight,
             min_weight=min_weight,
             clip_weight_ratio=clip_weight_ratio,
-            slot_exclusive=slot_exclusive,
+            slot_exclusive=False,
             weight_scale=weight_scale,
             provider_override=None if api_provider == "default" else api_provider,
             base_model=eff_base,

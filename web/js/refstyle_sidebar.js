@@ -1,5 +1,5 @@
 /**
- * ComfyUI-RefStyleLoRA — Pure Online Tela-Style 4-Step Style & LoRA Workbench Sidebar (v2.1.0)
+ * ComfyUI-RefStyleLoRA — Pure Online Guided 4-Step Style & LoRA Workbench Sidebar (v2.1.1)
  *
  * Pure Online High-Ceiling Architecture (NO offline mode):
  *   Step 1: Drop/paste reference image -> select base model -> 1-click HD 3-way parse (Style LoRAs + Character + Reversed Prompt)
@@ -111,9 +111,9 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "2.1.0";
+  const FRONTEND_VERSION = "2.1.1";
   const state = {
-    // Tela 4-Step Wizard State
+    // Guided 4-Step Wizard State
     activeStep: 1,
     stepDone: { 1: false, 2: false, 3: false },
     // Reference image & QA gen image
@@ -175,7 +175,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Top Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.1.0</span></div>
+      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.1.1</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <span class="rsl-pill rsl-pill-warn" data-role="provider-pill" data-act="open-settings-pill" style="cursor:pointer;">检测 API...</span>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
@@ -186,7 +186,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v2.1.0，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
+      前端界面已更新至 v2.1.1，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
     </div>
 
     <!-- Auto Update Notice Banner -->
@@ -302,7 +302,7 @@ function renderRefStylePanel(container) {
     </div>
 
     <!-- ============================================================ -->
-    <!-- MAIN TELA-STYLE 4-STEP ONLINE WORKBENCH (PURE ONLINE)        -->
+    <!-- MAIN GUIDED 4-STEP ONLINE WORKBENCH (PURE ONLINE)          -->
     <!-- ============================================================ -->
     <div class="rsl-workbench" data-role="main-workbench">
       <div style="display:flex; align-items:center; justify-content:space-between; gap:6px;">
@@ -374,10 +374,6 @@ function renderRefStylePanel(container) {
                 🔬 默认 <b>永久超清精审（1536px + 48% 特写 + Top3 1v1 决胜）+ 永久 100% 后台异步 C 站对比</b>，并同步反推角色标色提示词。
               </div>
               <div class="rsl-toggles">
-                <label class="rsl-check-row" data-role="slot-toggle-wrap" style="font-size:11.5px;">
-                  <input type="checkbox" data-in="slot_exclusive" checked />
-                  <span>4槽防打架</span>
-                </label>
                 <label class="rsl-check-row" style="font-size:11.5px;">
                   <input type="checkbox" data-in="auto_write_after_match" />
                   <span>解析完自动写画布</span>
@@ -943,7 +939,7 @@ function renderRefStylePanel(container) {
       .trim();
   }
 
-  // ===== Tela 4-Step Wizard Navigation & 1-Line Summaries =====
+  // ===== Guided 4-Step Wizard Navigation & 1-Line Summaries =====
   function updateStepSummaries() {
     const bm = getSelectedBaseModelInfo();
     const s1 = $('[data-role="step1-summary"]');
@@ -1082,7 +1078,6 @@ function renderRefStylePanel(container) {
     const isCustom = bm.id === "custom";
 
     $('[data-in="custom_base_model"]')?.classList.toggle("rsl-hidden", !isCustom);
-    $('[data-role="slot-toggle-wrap"]')?.classList.toggle("rsl-hidden", isNai);
 
     const charLbl = $('[data-role="char-toggle-label"]');
     if (charLbl) charLbl.textContent = isNai ? "顺便识别角色标签" : "顺便识别图里的角色";
@@ -2380,7 +2375,6 @@ function renderRefStylePanel(container) {
           max_loras: Number($('[data-in="max_loras"]').value || 8),
           max_single_weight: Number($('[data-in="max_single_weight"]').value || 1.0),
           max_total_weight: Number($('[data-in="max_total_weight"]').value || 3.5),
-          slot_exclusive: $('[data-in="slot_exclusive"]').checked,
           read_png_metadata: $('[data-in="read_png_metadata"]').checked,
           enable_character_match: $('[data-in="enable_character_match"]').checked,
           exclude_loras: $('[data-in="exclude_loras"]').value.trim(),

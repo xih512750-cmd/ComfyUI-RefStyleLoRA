@@ -190,10 +190,9 @@ _HYBRID_RERANK_PROMPT = """你是顶级 AI 绘画美术总监与 ComfyUI 风格 
 第二步：**高清复核 + 全库逐项终审（推荐适合就行，不凑数、不拉满）**：
   - **高清大图核验与防封面偏见并重**：标有 `[高清图x·基准]` 的候选是同构图同种子标准样图，可直接横向对比笔触/光影；标有 `[高清图x·多图]` 的是多示例对比条；普通封面则请结合「LoRA 名称、效果说明、训练词与高清预览图」综合对照 6 个维度判断！若上方给出相似历史实战标准答案，可参考其真实权重与叠层思路，但仍以当前参考图视觉为准。
   - 从全库 `L01`～`L{num_catalog:02d}` 中**只选出真正高匹配度、契合上述 6 个维度**的 LoRA（上限 {max_loras} 款，**通常选 2～5 款最精准的即可，绝不要硬凑满 {max_loras} 款**；未标 `[高清图x]` 但名称/说明极契合的也可入选）。
-  - {slot_instruction}
-  - `base_medium`（次元基底）常规选 0–1 款；**但特种跨次元/实拍融合类（如 `Anime in Real / 二次元融入真实实拍 / in_real`）属于核心破壁媒介：只要参考图呈现「2D 动漫角色置身真实实拍背景/35mm摄影实景」，必须首要必选该款 LoRA，绝不可因同时选了平涂线稿（如 `linanime` / `Flat`）或画师 LoRA 而遗漏，允许与 1 款平涂线稿基底叠加！**
-  - 若参考图明显具有「广角鱼眼畸变/强前景透视」且本地库有鱼眼 LoRA（如 `Fisheye`），同样务必选中。
-  - `enhancer_fx`（画质/材质增强）最多选 1～2 款，切勿堆砌增强器而忽略真正对应的 `lighting_film`（光影/胶片/阴影）层。
+  - **自由按需搭配（不做人为槽位互斥）**：完全按参考图真实的 6 维视觉渲染特征自由组合互补 LoRA，可按需叠搭多款互补画师、多款互补光影/胶片或跨次元媒介，权重均衡分配（如 `0.20–0.55`），绝不因分类标签相同而漏选真正契合的 LoRA。
+  - **核心特种特征绝不漏选**：若参考图呈现「2D 动漫角色置身真实实拍背景/35mm摄影实景（如 `Anime in Real` / `in_real`）」或「广角鱼眼畸变/强前景透视（如 `Fisheye`）」，只要本地库有对应特种 LoRA，务必首要入选并可与平涂线稿、画师与光影 LoRA 自由叠加。
+  - 避免无意义堆砌泛用画质增强器而忽略真正对应的画师与光影/胶片层。
   - 同一 LoRA 的不同版本（如 v1.1 与 v1.3）只选 1 个。
   - 给出**自然实用的权重**：主画风约 `0.40–0.80`，辅助画师/光影/阴影/胶片约 `0.20–0.55`，画质增强约 `0.35–0.95`；单款 `<= {max_single}`，总和 `<= {max_total}`（**这两个数值只是宽松安全封顶，推荐适合就行，绝不要刻意把权重拉满到 {max_total}！**）。
   - 评估本地覆盖度 `local_coverage`（0–100，若本地缺失核心画风则设 `need_civitai: true` 并在 `missing_aspects` 中用 25 字内简述缺失的画风/笔触/光影要素，完整覆盖则留空字符串 `""`），并输出纯英文画风检索词。
@@ -1154,7 +1153,7 @@ def hybrid_rerank_local_with_vlm(
     max_total_weight: float = 3.50,
     min_weight: float = 0.15,
     clip_weight_ratio: float = 0.6,
-    slot_exclusive: bool = True,
+    slot_exclusive: bool = False,
     weight_scale: float = 1.0,
     provider_override: Optional[str] = None,
     coverage_threshold_mode: str = "auto",
@@ -1316,11 +1315,6 @@ def hybrid_rerank_local_with_vlm(
 
     cand_lines = _format_catalog_lines(catalog, tile_by_idx=tile_by_idx, tile_prefix="高清图")
 
-    slot_inst = (
-        "严格 4 槽防打架模式：`base_medium`、`artist_style`、`lighting_film`、`enhancer_fx` 每个槽位最多只选 1 款，请全面检查是否需要搭配 `lighting_film` 光影层与 `enhancer_fx` 增强层。"
-        if slot_exclusive
-        else "自由混搭模式：允许叠加 2 款互补画师（`artist_style`）或 2 款互补光影/胶片（`lighting_film`），权重均衡分配（如 0.20–0.55），以还原多 LoRA 复合画风。"
-    )
     if hd_candidates:
         sheet_clause = f"、【图3：语义初筛 Top {len(hd_candidates)} 候选 LoRA 高清大图拼图（标注 [高清图1]..[高清图{len(hd_candidates)}]）】"
         if stage1_cue:
@@ -1333,7 +1327,6 @@ def hybrid_rerank_local_with_vlm(
         sheet_clause=sheet_clause,
         extra_grounding_block=extra_grounding_block,
         num_catalog=len(catalog),
-        slot_instruction=slot_inst,
         max_single=round(max_single_weight, 2),
         max_total=round(max_total_weight, 2),
         cand_list="\n".join(cand_lines),
@@ -1370,19 +1363,12 @@ def hybrid_rerank_local_with_vlm(
         if str(raw_analysis.get(k) or "").strip()
     }
 
-    # Apply validated VLM selections with strict slot/family sanity & weight safety ceilings
+    # Apply validated VLM selections (free-mix: only deduplicate same-family versions & hard anti-style conflicts)
     vlm_picks = parsed.get("selected") or []
     new_matches: List[Dict[str, Any]] = []
-    used_slots = set()
     used_families = set()
     used_indices = set()
-    enhancer_count = 0
 
-    def _is_special_medium_lora(cand: Dict[str, Any]) -> bool:
-        hay = f"{cand.get('filename','')} {cand.get('display_name','')} {cand.get('style_note','')}".lower()
-        return any(k in hay for k in ("in_real", "in real", "融入真实", "破壁", "fisheye", "鱼眼"))
-
-    base_medium_regular_used = False
     for pick in vlm_picks:
         if not isinstance(pick, dict):
             continue
@@ -1407,26 +1393,12 @@ def hybrid_rerank_local_with_vlm(
         conflict_tag = _matches_anti_style(c, anti_styles)
         if conflict_tag is not None and len(vlm_picks) > 1:
             continue
-        is_special_med = _is_special_medium_lora(c)
-        # Allow special hybrid/lens mediums (e.g. Anime in Real / Fisheye) to stack cleanly with 1 regular base_medium (e.g. linanime)
-        if slot == "base_medium" and not is_special_med and base_medium_regular_used:
-            continue
-        if slot == "enhancer_fx" and enhancer_count >= 2:
-            continue
-        if slot_exclusive and slot in used_slots and not is_special_med:
-            continue
         w = min(max(w_raw * float(weight_scale), 0.0), float(max_single_weight))
         if len(new_matches) > 0 and w < float(min_weight):
             continue
         used_indices.add(one_based)
-        if not is_special_med:
-            used_slots.add(slot)
-            if slot == "base_medium":
-                base_medium_regular_used = True
         if fam:
             used_families.add(fam)
-        if slot == "enhancer_fx":
-            enhancer_count += 1
         ss_info = sweetspots_map.get(str(c.get("filename") or "").lower())
         new_matches.append({
             "index": c["index"],
@@ -2523,7 +2495,7 @@ def run_online_pipeline(
     max_total_weight: float = 3.50,
     min_weight: float = 0.15,
     clip_weight_ratio: float = 0.6,
-    slot_exclusive: bool = True,
+    slot_exclusive: bool = False,
     weight_scale: float = 1.0,
     provider_override: Optional[str] = None,
     manual_query: str = "",

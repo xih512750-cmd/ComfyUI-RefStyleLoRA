@@ -740,7 +740,7 @@ export function injectStyles() {
       line-height: 1.45;
       color: #e2e8f0;
     }
-    /* v2.1.0 Tela-Style 4-Step Guided Online Workbench */
+    /* v2.1.0 Guided 4-Step Online Workbench */
     .rsl-workbench {
       background: linear-gradient(180deg, #121929 0%, #0f1522 100%);
       border: 1px solid rgba(99, 102, 241, 0.42);

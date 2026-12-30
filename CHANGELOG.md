@@ -9,6 +9,13 @@
 
 ---
 
+## v2.2.0（2026-12-30）— 升级插件内「⬇️ 一键自动更新」（安全校验 + 失败自动回滚 · 免手动下 ZIP 覆盖）
+- **🆕 自动更新横幅升级一键在线更新（`updater.py` / `server_routes.py` / `refstyle_sidebar.js`）**：
+  - 在原有静默新版检测横幅上新增 **`⬇️ 一键更新`**（`POST /refstyle/apply_update`，严格本机回环防护 + 锁定 GitHub 官方下载域名 + ZIP CRC/防路径穿越/防符号链接/核心文件核验 + 原子覆盖与失败自动回滚）；
+  - 仓外 API Key、历史记忆与自定义备注 100% 保留，以后发新版只需点一下即可完成升级并重启生效。
+
+---
+
 ## v2.1.2（2026-12-30）— 同步兼容 ComfyUI 全主流 LoRA 加载器（LoraManager / 链式原生 LoraLoader / CR LoRA Stack / 子图 Subgraph）
 - **🔌 画布 LoRA 读写与 15 步撤销全面兼容（`web/js/rsl_canvas.js`）**：同步支持读取与一键写入 **`ComfyUI-Lora-Manager`（`Lora Loader (LoraManager)` / `Lora Stacker (LoraManager)`）**、**多节点链式原生 `LoraLoader` / `LoraLoaderModelOnly`**、**`CR LoRA Stack` / `easy loraStack` 多槽堆叠器** 与 **ComfyUI 子图（Subgraph）**，并修复混合加载器画布早退漏读问题。
 

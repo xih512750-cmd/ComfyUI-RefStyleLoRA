@@ -30,7 +30,7 @@ from aiohttp import web
 from PIL import Image
 
 try:
-    from . import character_engine, civitai_fallback, config_manager, memory_engine, prompt_engine, self_check, studio_engine, style_engine
+    from . import character_engine, civitai_fallback, config_manager, memory_engine, prompt_engine, self_check, studio_engine, style_engine, updater
 except ImportError:
     import character_engine  # type: ignore
     import civitai_fallback  # type: ignore
@@ -40,6 +40,7 @@ except ImportError:
     import self_check  # type: ignore
     import studio_engine  # type: ignore
     import style_engine  # type: ignore
+    import updater  # type: ignore
 
 _ROUTES_REGISTERED = False
 _BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
@@ -360,6 +361,7 @@ async def handle_status(request: web.Request) -> web.Response:
                 "online_only": True,
                 "features": [
                     "guided_4step_workbench",
+                    "one_click_self_update",
                     "free_mix_no_slot_lock",
                     "character_span_highlight",
                     "civitai_1click_install",
@@ -1358,8 +1360,21 @@ async def handle_self_check(request: web.Request) -> web.Response:
 
 async def handle_check_update(request: web.Request) -> web.Response:
     force = str(request.query.get("force", "")).strip().lower() in ("1", "true", "yes")
-    res = await asyncio.to_thread(_check_github_update_sync, force)
+    res = await asyncio.to_thread(updater.check_github_update_sync, force)
     return web.json_response(res)
+
+
+async def handle_apply_update(request: web.Request) -> web.Response:
+    blocked = _check_loopback(request)
+    if blocked is not None:
+        return blocked
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    force = bool((body or {}).get("force", False))
+    res = await asyncio.to_thread(updater.apply_github_update_sync, force)
+    return web.json_response(res, status=200 if res.get("ok") else 400)
 
 
 async def handle_preview(request: web.Request) -> web.Response:
@@ -1407,6 +1422,7 @@ def register_routes() -> bool:
         routes.delete("/refstyle/memory/pitfall/{pitfall_id}")(handle_memory_delete_pitfall)
         routes.get("/refstyle/self_check")(handle_self_check)
         routes.get("/refstyle/check_update")(handle_check_update)
+        routes.post("/refstyle/apply_update")(handle_apply_update)
         routes.get("/refstyle/preview")(handle_preview)
         _ROUTES_REGISTERED = True
         return True

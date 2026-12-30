@@ -1,5 +1,5 @@
 /**
- * ComfyUI-RefStyleLoRA — Pure Online Guided 4-Step Style & LoRA Workbench Sidebar (v2.1.2)
+ * ComfyUI-RefStyleLoRA — Pure Online Guided 4-Step Style & LoRA Workbench Sidebar (v2.2.0)
  *
  * Pure Online High-Ceiling Architecture (NO offline mode):
  *   Step 1: Drop/paste reference image -> select base model -> 1-click HD 3-way parse (Style LoRAs + Character + Reversed Prompt)
@@ -111,7 +111,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "2.1.2";
+  const FRONTEND_VERSION = "2.2.0";
   const state = {
     // Guided 4-Step Wizard State
     activeStep: 1,
@@ -175,7 +175,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Top Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.1.2</span></div>
+      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.2.0</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <span class="rsl-pill rsl-pill-warn" data-role="provider-pill" data-act="open-settings-pill" style="cursor:pointer;">检测 API...</span>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
@@ -186,15 +186,16 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v2.1.2，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
+      前端界面已更新至 v2.2.0，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
     </div>
 
-    <!-- Auto Update Notice Banner -->
-    <div data-role="update-banner" class="rsl-toast rsl-toast-info rsl-hidden" style="display:flex; align-items:center; justify-content:space-between; gap:6px; border-color:rgba(99,102,241,0.55); background:rgba(79,70,229,0.16); color:#e0e7ff;">
-      <span data-role="update-text">🆕 发现新版本</span>
+    <!-- Auto Update Notice & 1-Click Self-Update Banner -->
+    <div data-role="update-banner" class="rsl-toast rsl-toast-info rsl-hidden" style="display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; border-color:rgba(99,102,241,0.55); background:rgba(79,70,229,0.16); color:#e0e7ff;">
+      <span data-role="update-text" style="flex:1; min-width:140px;">🆕 发现新版本</span>
       <div class="rsl-btn-row" style="gap:4px; flex-wrap:nowrap;">
-        <a data-role="update-link" class="rsl-btn rsl-btn-sm rsl-link" style="color:#a5b4fc; white-space:nowrap;" href="#" target="_blank" rel="noopener noreferrer">查看更新 ↗</a>
-        <button class="rsl-btn rsl-btn-sm" data-act="dismiss-update" title="本次隐藏" style="padding:2px 6px;">✕</button>
+        <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-accent" data-act="apply-update" data-role="apply-update-btn" style="padding:2px 8px; white-space:nowrap;">⬇️ 一键更新</button>
+        <a data-role="update-link" class="rsl-btn rsl-btn-sm rsl-link" style="color:#a5b4fc; white-space:nowrap;" href="#" target="_blank" rel="noopener noreferrer">日志 ↗</a>
+        <button type="button" class="rsl-btn rsl-btn-sm" data-act="dismiss-update" title="本次隐藏" style="padding:2px 6px;">✕</button>
       </div>
     </div>
 
@@ -1415,6 +1416,21 @@ function renderRefStylePanel(container) {
     try {
       const res = await apiGet(force ? "/refstyle/check_update?force=1" : "/refstyle/check_update");
       if (!res?.ok) return;
+      const banner = $('[data-role="update-banner"]');
+      const txt = $('[data-role="update-text"]');
+      const lnk = $('[data-role="update-link"]');
+      const applyBtn = $('[data-role="apply-update-btn"]');
+      if (res.pending_restart_version && !res.has_update) {
+        if (txt) txt.textContent = `✅ 已更新至 v${res.pending_restart_version}，请重启 ComfyUI 并强刷网页生效！`;
+        if (applyBtn) applyBtn.classList.add("rsl-hidden");
+        if (banner) {
+          banner.style.borderColor = "rgba(52,211,153,0.55)";
+          banner.style.background = "rgba(16,185,129,0.16)";
+          banner.style.color = "#a7f3d0";
+          banner.classList.remove("rsl-hidden");
+        }
+        return;
+      }
       if (!res.has_update) {
         if (force) {
           showToast(
@@ -1427,16 +1443,60 @@ function renderRefStylePanel(container) {
         }
         return;
       }
-      const banner = $('[data-role="update-banner"]');
-      const txt = $('[data-role="update-text"]');
-      const lnk = $('[data-role="update-link"]');
-      if (txt) txt.textContent = `🆕 发现新版本 v${res.latest_version}（当前 v${res.current_version}）`;
+      if (txt) {
+        txt.textContent = `🆕 发现新版本 v${res.latest_version}（当前 v${res.current_version}）`;
+        if (res.release_summary) txt.title = res.release_summary;
+      }
       if (lnk) {
         const safeUrl = safeHttpUrl(res.release_url);
-        lnk.setAttribute("href", safeUrl === "#" ? "https://github.com/xih512750-cmd/ComfyUI-RefStyleLoRA/releases" : res.release_url);
+        lnk.setAttribute("href", safeUrl === "#" ? "https://github.com/xih512750-cmd/ComfyUI-RefStyleLoRA/releases" : safeUrl);
+      }
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = "⬇️ 一键更新";
+        applyBtn.classList.remove("rsl-hidden");
       }
       banner?.classList.remove("rsl-hidden");
     } catch {}
+  }
+
+  async function applyOneClickUpdate() {
+    const banner = $('[data-role="update-banner"]');
+    const txt = $('[data-role="update-text"]');
+    const applyBtn = $('[data-role="apply-update-btn"]');
+    if (applyBtn) {
+      applyBtn.disabled = true;
+      applyBtn.textContent = "⏳ 更新中...";
+    }
+    showToast("main-msg", "⬇️ 正在从 GitHub 官方 Release 拉取新版并安全覆盖（仓外密钥与记忆完好保留）...", "info");
+    try {
+      const res = await apiPost("/refstyle/apply_update", {});
+      if (res?.ok && res.updated) {
+        if (txt) txt.textContent = `✅ 已更新至 v${res.to_version}！请重启 ComfyUI 并按 Ctrl+Shift+R 生效`;
+        if (applyBtn) applyBtn.classList.add("rsl-hidden");
+        if (banner) {
+          banner.style.borderColor = "rgba(52,211,153,0.55)";
+          banner.style.background = "rgba(16,185,129,0.16)";
+          banner.style.color = "#a7f3d0";
+        }
+        showToast("main-msg", res.message || `✅ 已自动更新至 v${res.to_version}，请重启 ComfyUI 生效！`, "ok");
+      } else if (res?.ok && res.already_latest) {
+        banner?.classList.add("rsl-hidden");
+        showToast("main-msg", res.message || "✅ 当前已是最新版本。", "ok");
+      } else {
+        if (applyBtn) {
+          applyBtn.disabled = false;
+          applyBtn.textContent = "⬇️ 重试更新";
+        }
+        showToast("main-msg", res?.error || "自动更新失败，可点右侧「日志 ↗」手动下载覆盖。", "err");
+      }
+    } catch (e) {
+      if (applyBtn) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = "⬇️ 重试更新";
+      }
+      showToast("main-msg", `自动更新异常：${e}`, "err");
+    }
   }
 
   function populateProviderForm(pid) {
@@ -2277,6 +2337,8 @@ function renderRefStylePanel(container) {
     } else if (act === "check-update") {
       showToast("main-msg", "🔄 正在检查 GitHub 最新版本...", "info");
       await checkForUpdates(true);
+    } else if (act === "apply-update") {
+      await applyOneClickUpdate();
     } else if (act === "goto-step") {
       setActiveStep(Number(btn.getAttribute("data-step") || 1));
     } else if (act === "confirm-step-2") {

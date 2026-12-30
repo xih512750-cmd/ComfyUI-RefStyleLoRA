@@ -9,6 +9,11 @@
 
 ---
 
+## v2.1.2（2026-12-30）— 同步兼容 ComfyUI 全主流 LoRA 加载器（LoraManager / 链式原生 LoraLoader / CR LoRA Stack / 子图 Subgraph）
+- **🔌 画布 LoRA 读写与 15 步撤销全面兼容（`web/js/rsl_canvas.js`）**：同步支持读取与一键写入 **`ComfyUI-Lora-Manager`（`Lora Loader (LoraManager)` / `Lora Stacker (LoraManager)`）**、**多节点链式原生 `LoraLoader` / `LoraLoaderModelOnly`**、**`CR LoRA Stack` / `easy loraStack` 多槽堆叠器** 与 **ComfyUI 子图（Subgraph）**，并修复混合加载器画布早退漏读问题。
+
+---
+
 ## v2.1.1（2026-12-29）— 彻底移除「4 槽防打架」互斥限制，改为全自由视觉按需混搭
 - **🧹 全面移除「4 槽防打架」开关与槽位硬截断（`web/js/refstyle_sidebar.js` / `civitai_fallback.py` / `server_routes.py` / `nodes.py` / `style_engine.py`）**：
   - 删除侧边栏高级选项里的 `4槽防打架` 勾选框与 `RefStyleLoRAMatcher` 节点的 `slot_exclusive` 参数；

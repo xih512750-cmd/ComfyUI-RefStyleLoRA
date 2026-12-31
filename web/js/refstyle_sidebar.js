@@ -1,5 +1,5 @@
 /**
- * ComfyUI-RefStyleLoRA — Pure Online Guided 4-Step Style & LoRA Workbench Sidebar (v2.2.0)
+ * ComfyUI-RefStyleLoRA — Pure Online Guided 4-Step Style & LoRA Workbench Sidebar (v2.2.1)
  *
  * Pure Online High-Ceiling Architecture (NO offline mode):
  *   Step 1: Drop/paste reference image -> select base model -> 1-click HD 3-way parse (Style LoRAs + Character + Reversed Prompt)
@@ -17,6 +17,7 @@ import {
   buildApiUrl,
   apiGet,
   apiPost,
+  compressImageDataUrl,
 } from "./rsl_api.js";
 import {
   readActiveLorasFromCanvas,
@@ -111,7 +112,7 @@ function renderRefStylePanel(container) {
   root.dataset.rslSig = _RSL_PROVENANCE_ID;
   root.tabIndex = 0;
 
-  const FRONTEND_VERSION = "2.2.0";
+  const FRONTEND_VERSION = "2.2.1";
   const state = {
     // Guided 4-Step Wizard State
     activeStep: 1,
@@ -123,6 +124,7 @@ function renderRefStylePanel(container) {
     refineGenB64: "",
     refineGenSeed: null,
     lastRefineResult: null,
+    refineRunning: false,
     autoRefineRunning: false,
     autoRefineStopFlag: false,
     civitaiInstallItems: {},
@@ -175,7 +177,7 @@ function renderRefStylePanel(container) {
   root.innerHTML = `
     <!-- Clean 1-Line Top Header -->
     <div class="rsl-header">
-      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.2.0</span></div>
+      <div class="rsl-title">🎨 画风识别 <span data-role="version-tag" data-act="check-update" title="点击手动检查 GitHub 最新版本" style="font-size:11px; font-weight:500; color:#64748b; cursor:pointer;">v2.2.1</span></div>
       <div class="rsl-btn-row" style="gap:4px;">
         <span class="rsl-pill rsl-pill-warn" data-role="provider-pill" data-act="open-settings-pill" style="cursor:pointer;">检测 API...</span>
         <button class="rsl-btn rsl-btn-sm" data-act="index" title="按当前所选底模秒速增量扫库">🔄 扫库</button>
@@ -186,7 +188,7 @@ function renderRefStylePanel(container) {
     <!-- Backend Stale / Restart Required Guard Banner -->
     <div data-role="restart-banner" class="rsl-toast rsl-toast-err rsl-hidden" style="line-height:1.5;">
       ⚠️ <b>请重启 ComfyUI！</b><br/>
-      前端界面已更新至 v2.2.0，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
+      前端界面已更新至 v2.2.1，但当前 ComfyUI 后台进程仍加载着旧版代码。请彻底关闭 ComfyUI 并重新启动，再强刷浏览器。
     </div>
 
     <!-- Auto Update Notice & 1-Click Self-Update Banner -->
@@ -237,6 +239,7 @@ function renderRefStylePanel(container) {
           <label>协议</label>
           <select class="rsl-select" data-cfg="protocol">
             <option value="openai">OpenAI 兼容</option>
+            <option value="gemini">Gemini 原生 REST</option>
             <option value="ollama">Ollama 原生</option>
           </select>
         </div>
@@ -662,6 +665,7 @@ function renderRefStylePanel(container) {
             <button type="button" class="rsl-btn rsl-btn-accent rsl-btn-sm" style="flex:1; padding:7px 9px;" data-act="refine-auto-loop" data-role="auto-refine-btn">🤖 全自动出图并精修（初图→精修→对比 · 最多2轮）</button>
             <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-danger rsl-hidden" data-act="refine-auto-stop" data-role="auto-refine-stop-btn">⏹ 停止</button>
           </div>
+          <div data-role="refine-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
 
           <!-- Before / After Comparison Slider -->
           <div data-role="refine-compare-box" class="rsl-hidden" style="display:flex; flex-direction:column; gap:5px; border-top:1px solid #243044; padding-top:7px;">
@@ -717,6 +721,11 @@ function renderRefStylePanel(container) {
     el.className = `rsl-toast rsl-toast-${kind}`;
     el.textContent = text;
     el.classList.remove("rsl-hidden");
+  }
+
+  function showRefineStatus(text, kind = "info") {
+    showToast("refine-msg", text, kind);
+    showToast("main-msg", text, kind);
   }
 
   function recordAndFormatTokens(usage) {
@@ -1560,9 +1569,12 @@ function renderRefStylePanel(container) {
     }
   }
 
-  async function ensureApiReadyOrPrompt() {
+  async function ensureApiReadyOrPrompt(extraToastRole = "") {
+    if (!state.statusData) await refreshStatus();
     if (state.statusData?.provider_status?.ready) return true;
-    showToast("main-msg", "🔑 请先接入视觉 API（支持 DeepSeek / Gemini 或本机 Ollama / LM Studio），已为你展开设置。", "info");
+    const msg = "🔑 请先在「⚙️ 设置」中接入并点击「💾 安全保存」视觉 API（支持 DeepSeek / Gemini / 本机 Ollama / LM Studio），已为你展开设置。";
+    if (extraToastRole) showToast(extraToastRole, msg, "err");
+    showToast("main-msg", msg, "info");
     await openSettings(true);
     return false;
   }
@@ -2063,8 +2075,8 @@ function renderRefStylePanel(container) {
 
   async function runAutoRefineLoop() {
     if (state.autoRefineRunning) return;
-    if (!state.imageB64) { showToast("main-msg", "请先在第 1 步放入目标参考图！", "err"); return; }
-    if (!(await ensureApiReadyOrPrompt())) return;
+    if (!state.imageB64) { showRefineStatus("请先在第 1 步放入目标参考图！", "err"); return; }
+    if (!(await ensureApiReadyOrPrompt("refine-msg"))) return;
     state.autoRefineRunning = true;
     state.autoRefineStopFlag = false;
     const runBtn = $('[data-role="auto-refine-btn"]');
@@ -2079,9 +2091,9 @@ function renderRefStylePanel(container) {
       let currentImgB64 = state.refineGenB64;
       let firstImgB64 = currentImgB64;
       if (!currentImgB64) {
-        showToast("main-msg", "🤖 正在提交 ComfyUI 生成初图...", "info");
+        showRefineStatus("🤖 正在提交 ComfyUI 生成初图...", "info");
         const gen0 = await submitGraphAndWaitForOutput(180000, shouldStop);
-        if (!gen0.ok) { showToast("main-msg", gen0.stopped ? "⏹ 已停止全自动闭环。" : `❌ 初图生成失败：${gen0.error}`, gen0.stopped ? "info" : "err"); return; }
+        if (!gen0.ok) { showRefineStatus(gen0.stopped ? "⏹ 已停止全自动闭环。" : `❌ 初图生成失败：${gen0.error}`, gen0.stopped ? "info" : "err"); return; }
         currentImgB64 = gen0.imageB64;
         firstImgB64 = currentImgB64;
         state.refineGenSeed = gen0.seed ?? null;
@@ -2089,15 +2101,17 @@ function renderRefStylePanel(container) {
       }
       const scores = [];
       let latestImgB64 = currentImgB64;
+      const refCompressed = await compressImageDataUrl(state.imageB64, 1536, 0.90);
       for (let round = 1; round <= 2; round++) {
         if (shouldStop()) break;
-        showToast("main-msg", `🤖 [第 ${round}/2 轮] 正在视觉找茬并对比 C 站...`, "info");
+        showRefineStatus(`🤖 [第 ${round}/2 轮] 正在视觉找茬并对比 C 站...`, "info");
         let curPrompt = pwEditor.value.trim();
         if (!curPrompt) { const cr = readPromptFromCanvas(); if (cr.ok && cr.text) { curPrompt = cr.text; pwEditor.value = curPrompt; } }
         let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
         if (!activeLoras.length) activeLoras = readActiveLorasFromCanvas();
+        const genCompressed = await compressImageDataUrl(latestImgB64, 1536, 0.90);
         const rf = await apiPost("/refstyle/refine_diff", {
-          ref_image_b64: state.imageB64, gen_image_b64: latestImgB64,
+          ref_image_b64: refCompressed, gen_image_b64: genCompressed,
           current_loras: activeLoras, current_prompt: curPrompt,
           profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
           base_model: bm.id, custom_base_model: bm.customName,
@@ -2107,22 +2121,25 @@ function renderRefStylePanel(container) {
           max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
           search_civitai_on_gap: Boolean($('[data-in="refine_search_civitai"]')?.checked ?? true),
         });
-        if (!rf?.ok) { showToast("main-msg", `❌ 第 ${round} 轮质检失败：${rf?.error || "未知错误"}`, "err"); break; }
+        if (!rf?.ok) { showRefineStatus(`❌ 第 ${round} 轮质检失败：${rf?.error || "未知错误"}`, "err"); break; }
         renderRefineResultPanel(rf);
         recordAndFormatTokens(rf.token_usage);
         const sc = Number(rf.similarity_score || 0);
         scores.push(sc);
-        if (sc >= 90) { showToast("main-msg", `🎉 契合度达 ${sc}/100，全自动精修完成！`, "ok"); break; }
+        if (sc >= 90) { showRefineStatus(`🎉 契合度达 ${sc}/100，全自动精修完成！`, "ok"); break; }
         if (shouldStop()) break;
-        showToast("main-msg", `🤖 当前 ${sc} 分 → 应用精修并锁种复跑第 ${round} 轮...`, "info");
+        showRefineStatus(`🤖 当前 ${sc} 分 → 应用精修并锁种复跑第 ${round} 轮...`, "info");
         applyRefinePlanToCanvas(rf, { snapshotLabel: `自动闭环第${round}轮`, lockSeed: true });
         const genNext = await submitGraphAndWaitForOutput(180000, shouldStop);
-        if (!genNext.ok) { showToast("main-msg", genNext.stopped ? "⏹ 已停止。" : `❌ 复跑失败：${genNext.error}`, genNext.stopped ? "info" : "err"); break; }
+        if (!genNext.ok) { showRefineStatus(genNext.stopped ? "⏹ 已停止。" : `❌ 复跑失败：${genNext.error}`, genNext.stopped ? "info" : "err"); break; }
         latestImgB64 = genNext.imageB64;
         if (genNext.seed != null) state.refineGenSeed = genNext.seed;
         setMiniSlotImage("refine_gen", latestImgB64);
         showCompareSlider(firstImgB64, latestImgB64, `📈 ${scores.join("分 → ")}分 · 第 ${round} 轮完成`);
       }
+    } catch (err) {
+      console.error("[RefStyleLoRA] runAutoRefineLoop error:", err);
+      showRefineStatus(`❌ 全自动精修异常：${err?.message || err}`, "err");
     } finally {
       state.autoRefineRunning = false;
       state.autoRefineStopFlag = false;
@@ -2324,6 +2341,7 @@ function renderRefStylePanel(container) {
     const btn = ev.target.closest("[data-act]");
     if (!btn) return;
     const act = btn.getAttribute("data-act");
+    try {
 
     if (act === "settings") {
       await openSettings(false);
@@ -2698,28 +2716,45 @@ function renderRefStylePanel(container) {
       if (vidKey) await runCivitaiInstall(btn, vidKey);
     } else if (act === "refine-grab-latest") {
       btn.disabled = true;
-      showToast("main-msg", "📸 正在抓取 ComfyUI 最新成图...", "info");
+      showRefineStatus("📸 正在抓取 ComfyUI 最新成图...", "info");
       try {
         const g = await grabLatestComfyOutput();
-        if (g.ok && g.imageB64) { state.refineGenSeed = g.seed ?? null; setMiniSlotImage("refine_gen", g.imageB64); showToast("main-msg", g.message, "ok"); }
-        else showToast("main-msg", g.message, "err");
+        if (g.ok && g.imageB64) { state.refineGenSeed = g.seed ?? null; setMiniSlotImage("refine_gen", g.imageB64); showRefineStatus(g.message, "ok"); }
+        else showRefineStatus(g.message, "err");
+      } catch (err) {
+        showRefineStatus(`❌ 抓取最新成图失败：${err?.message || err}`, "err");
       } finally { btn.disabled = false; }
     } else if (act === "refine-clear-gen") {
       clearMiniSlotImage("refine_gen");
     } else if (act === "refine-run") {
-      if (!state.imageB64) { showToast("main-msg", "请先在第 1 步放入目标参考图！", "err"); return; }
-      if (!state.refineGenB64) { showToast("main-msg", "请先点「📸 一键抓取刚生成的最新成图」或拖入成图！", "err"); return; }
-      if (!(await ensureApiReadyOrPrompt())) return;
+      if (state.refineRunning) return;
+      if (!state.imageB64) { showRefineStatus("请先在第 1 步放入目标参考图！", "err"); return; }
+      if (!state.refineGenB64) { showRefineStatus("请先点「📸 一键抓取刚生成的最新成图」或拖入成图！", "err"); return; }
+      if (!(await ensureApiReadyOrPrompt("refine-msg"))) return;
+      state.refineRunning = true;
       btn.disabled = true;
-      showToast("main-msg", "🔬 正在截取 48% 特写对参考图与成图进行深度视觉找茬...", "info");
+      const origLabel = btn.textContent || "🔬 开始视觉质检 & 补差对比";
+      const startedAt = Date.now();
+      btn.textContent = "⏳ 视觉质检中 (0s)...";
+      const tickTimer = setInterval(() => {
+        const sec = Math.max(1, Math.floor((Date.now() - startedAt) / 1000));
+        btn.textContent = `⏳ 视觉质检与补差中 (${sec}s)...`;
+      }, 1000);
+      showRefineStatus("🔬 正在截取 48% 特写对参考图与成图进行深度视觉找茬（若勾选 C 站补差将同步联网对比）...", "info");
       try {
         const bm = getSelectedBaseModelInfo();
         let curPrompt = pwEditor.value.trim();
         if (!curPrompt) { const cr = readPromptFromCanvas(); if (cr.ok && cr.text) { curPrompt = cr.text; pwEditor.value = curPrompt; } }
         let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
-        if (!activeLoras.length) activeLoras = readActiveLorasFromCanvas();
+        if (!activeLoras.length) {
+          try { activeLoras = readActiveLorasFromCanvas(); } catch { activeLoras = []; }
+        }
+        const [refCompressed, genCompressed] = await Promise.all([
+          compressImageDataUrl(state.imageB64, 1536, 0.90),
+          compressImageDataUrl(state.refineGenB64, 1536, 0.90),
+        ]);
         const res = await apiPost("/refstyle/refine_diff", {
-          ref_image_b64: state.imageB64, gen_image_b64: state.refineGenB64,
+          ref_image_b64: refCompressed, gen_image_b64: genCompressed,
           current_loras: activeLoras, current_prompt: curPrompt,
           profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
           base_model: bm.id, custom_base_model: bm.customName,
@@ -2729,19 +2764,30 @@ function renderRefStylePanel(container) {
           max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
           search_civitai_on_gap: Boolean($('[data-in="refine_search_civitai"]')?.checked ?? true),
         });
-        if (res.ok) {
+        if (res && res.ok) {
           renderRefineResultPanel(res);
-          showToast("main-msg", `✅ 视觉质检完成（${res.elapsed_sec}s${recordAndFormatTokens(res.token_usage)}）！点「⚡ 一键应用精修方案」即可复跑。`, "ok");
-        } else showToast("main-msg", `❌ 质检失败：${res.error || "未知错误"}`, "err");
-      } finally { btn.disabled = false; }
+          showRefineStatus(`✅ 视觉质检完成（${res.elapsed_sec}s${recordAndFormatTokens(res.token_usage)}）！点下方「⚡ 一键应用精修方案」即可复跑。`, "ok");
+          $('[data-role="refine-result"]')?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        } else {
+          showRefineStatus(`❌ 质检失败：${res?.error || "后台未返回有效结果，请检查 API 设置与 ComfyUI 控制台日志"}`, "err");
+        }
+      } catch (err) {
+        console.error("[RefStyleLoRA] refine-run error:", err);
+        showRefineStatus(`❌ 质检请求异常：${err?.message || err}`, "err");
+      } finally {
+        clearInterval(tickTimer);
+        state.refineRunning = false;
+        btn.disabled = false;
+        btn.textContent = origLabel;
+      }
     } else if (act === "refine-auto-loop") {
       await runAutoRefineLoop();
     } else if (act === "refine-auto-stop") {
       state.autoRefineStopFlag = true;
-      showToast("main-msg", "⏹ 正在等待当前步骤结束后停止...", "info");
+      showRefineStatus("⏹ 正在等待当前步骤结束后停止...", "info");
     } else if (act === "refine-apply") {
       const ar = applyRefinePlanToCanvas(state.lastRefineResult, { lockSeed: Boolean($('[data-in="refine_lock_seed"]')?.checked) });
-      showToast("main-msg", ar.message, ar.ok ? "ok" : "err");
+      showRefineStatus(ar.message, ar.ok ? "ok" : "err");
     } else if (act === "flag-pitfall") {
       const idx = Number(btn.getAttribute("data-midx"));
       const m = state.editedMatches[idx];
@@ -2801,6 +2847,12 @@ function renderRefStylePanel(container) {
       } finally { btn.disabled = false; }
     } else if (act === "close-selfcheck") {
       $('[data-role="selfcheck-box"]')?.classList.add("rsl-hidden");
+    }
+    } catch (err) {
+      console.error(`[RefStyleLoRA] action "${act}" failed:`, err);
+      const errMsg = `❌ 操作失败（${act}）：${err?.message || err}`;
+      showToast("main-msg", errMsg, "err");
+      if (String(act || "").startsWith("refine")) showToast("refine-msg", errMsg, "err");
     }
   });
 

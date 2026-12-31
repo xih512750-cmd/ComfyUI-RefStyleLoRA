@@ -1,5 +1,5 @@
 """
-Safe GitHub Release Auto-Check & 1-Click Self-Updater for ComfyUI-RefStyleLoRA (v2.2.0).
+Safe GitHub Release Auto-Check & 1-Click Self-Updater for ComfyUI-RefStyleLoRA (v2.2.1).
 
 Security & Reliability Guarantees:
 1. Check uses zero-rate-limit `github.com/<repo>/releases/latest` 302 redirect + REST API enrichment.

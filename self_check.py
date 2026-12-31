@@ -167,11 +167,30 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
             else:
                 proxies = explicit_proxy
 
-            ping_url = (f"{api_base}/api/tags" if protocol == "ollama" else f"{api_base}/models")
+            use_native_gem = (
+                protocol in ("gemini", "google", "gemini_native")
+                or (
+                    "generativelanguage.googleapis.com" in api_base.lower()
+                    and "/openai" not in api_base.lower()
+                    and "/chat/completions" not in api_base.lower()
+                )
+            )
+            if protocol == "ollama":
+                ping_url = f"{api_base}/api/tags"
+            elif use_native_gem:
+                gbase = api_base.rstrip("/")
+                if not gbase.lower().endswith(("/v1beta", "/v1")):
+                    gbase = f"{gbase}/v1beta"
+                ping_url = f"{gbase}/models"
+            else:
+                ping_url = f"{api_base}/models"
             headers = {"User-Agent": _HTTP_UA}
             raw_k = str(active_p_raw.get("api_key") or "").strip()
             if raw_k and protocol != "ollama":
-                headers["Authorization"] = f"Bearer {raw_k}"
+                if use_native_gem:
+                    headers["x-goog-api-key"] = raw_k
+                else:
+                    headers["Authorization"] = f"Bearer {raw_k}"
 
             pt0 = time.perf_counter()
             r = sess.get(ping_url, headers=headers, proxies=proxies, timeout=6)

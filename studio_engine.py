@@ -679,6 +679,24 @@ Return STRICT JSON ONLY (no markdown outside JSON):
 }}"""
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    """Parse numeric values tolerantly (handles '84%', '84/100', '0.65 (推荐)', '+0.15', None)."""
+    if val is None or isinstance(val, bool):
+        return float(default)
+    if isinstance(val, (int, float)):
+        return float(val)
+    s = str(val).strip()
+    if not s:
+        return float(default)
+    m = re.search(r"[-+]?\d+(?:\.\d+)?", s)
+    if not m:
+        return float(default)
+    try:
+        return float(m.group(0))
+    except Exception:
+        return float(default)
+
+
 def visual_diff_refine(
     ref_image: Image.Image,
     gen_image: Image.Image,
@@ -702,6 +720,7 @@ def visual_diff_refine(
     """
     t0 = time.perf_counter()
     cfg = config_manager.load_raw_config()
+    eff_provider = (provider_override or "").strip() or str(cfg.get("style_provider_override") or "").strip() or None
     base_spec = config_manager.resolve_base_model_spec(base_model, custom_base_model)
     base_disp = str(base_spec.get("display_name") or "Krea 2")
     fmt = style_mode if style_mode in prompt_engine._FORMAT_GUIDES else base_spec.get("default_prompt_mode", "natural_en")
@@ -727,7 +746,7 @@ def visual_diff_refine(
         norm_item = dict(item)
         norm_item["rel_path"] = rel_p or fn
         norm_item["filename"] = fn or Path(rel_p).name
-        w = round(float(norm_item.get("strength_model") or 0.5), 2)
+        w = round(_safe_float(norm_item.get("strength_model"), 0.5), 2)
         slot = str(norm_item.get("slot") or "general")
         slot_lbl = str(norm_item.get("slot_label") or config_manager.SLOT_LABELS_ZH.get(slot, slot))
         disp = str(norm_item.get("display_name") or Path(norm_item["filename"]).stem)
@@ -792,18 +811,45 @@ def visual_diff_refine(
     raw = civitai_fallback.call_vlm_with_images(
         prompt,
         [ref_image, gen_image, detail_pair],
-        provider_override=provider_override,
-        max_tokens=6144,
+        provider_override=eff_provider,
+        max_tokens=8192,
         timeout=150,
         thinking_mode=tm,
         image_max_side=1024,
         image_quality=86,
+        expect_json=True,
     )
-    parsed = civitai_fallback._extract_json_from_text(raw)
-    if not isinstance(parsed, dict) or not parsed:
-        raise ValueError("视觉质检模型返回格式无效，请重试。")
+    parsed: Optional[Dict[str, Any]] = None
+    first_parse_err: Optional[Exception] = None
+    try:
+        parsed = civitai_fallback._extract_json_from_text(raw)
+    except Exception as e:
+        first_parse_err = e
 
-    sim_score = max(0, min(100, int(round(float(parsed.get("similarity_score") or 0)))))
+    # Automatic 1-shot recovery if the model returned non-JSON/truncated output under high thinking
+    if not isinstance(parsed, dict) or not parsed:
+        retry_tm = "low" if tm == "high" else "disabled"
+        try:
+            raw2 = civitai_fallback.call_vlm_with_images(
+                prompt,
+                [ref_image, gen_image, detail_pair],
+                provider_override=eff_provider,
+                max_tokens=8192,
+                timeout=150,
+                thinking_mode=retry_tm,
+                image_max_side=1024,
+                image_quality=85,
+                expect_json=True,
+            )
+            parsed = civitai_fallback._extract_json_from_text(raw2)
+        except Exception as e2:
+            err_detail = str(e2 if not first_parse_err else first_parse_err)
+            raise ValueError(f"视觉质检模型返回格式无效，请重试（{civitai_fallback._sanitize_error_msg(err_detail)}）") from e2
+
+    if not isinstance(parsed, dict) or not parsed:
+        raise ValueError("视觉质检模型返回空 JSON，请重试或切换思考强度为「轻度/关闭」。")
+
+    sim_score = max(0, min(100, int(round(_safe_float(parsed.get("similarity_score"), 0.0)))))
     verdict = str(parsed.get("verdict_summary") or "").strip()
 
     diffs: List[Dict[str, str]] = []
@@ -841,7 +887,7 @@ def visual_diff_refine(
         if code in cur_map:
             handled_codes.add(code)
             orig = dict(cur_map[code])
-            old_w = round(float(orig.get("strength_model") or 0.5), 2)
+            old_w = round(_safe_float(orig.get("strength_model"), 0.5), 2)
             is_char = str(orig.get("slot") or "") == "character"
             if action == "remove":
                 adjustments.append({
@@ -857,11 +903,11 @@ def visual_diff_refine(
                 })
                 continue
 
-            new_w = old_w if action == "keep" else _clamp_w(float(adj.get("new_weight") or old_w))
+            new_w = old_w if action == "keep" else _clamp_w(_safe_float(adj.get("new_weight"), old_w))
             delta = round(new_w - old_w, 2)
             eff_action = "keep" if abs(delta) < 0.01 else "adjust"
             orig_ratio = (
-                float(orig.get("strength_clip") or 0.0) / max(old_w, 0.05)
+                _safe_float(orig.get("strength_clip"), 0.0) / max(old_w, 0.05)
                 if orig.get("strength_clip") is not None
                 else (1.0 if is_char else 0.6)
             )
@@ -890,7 +936,7 @@ def visual_diff_refine(
         elif code in spare_map and action == "add":
             handled_codes.add(code)
             sp = spare_map[code]
-            new_w = _clamp_w(float(adj.get("new_weight") or 0.40))
+            new_w = _clamp_w(_safe_float(adj.get("new_weight"), 0.40))
             prev_paths = sp.get("preview_paths") or []
             first_prev = next((p for p in prev_paths if p and not str(p).startswith("<") and Path(p).is_file()), "")
             slot = str(sp.get("slot") or "general")
@@ -990,7 +1036,7 @@ def visual_diff_refine(
                 style_prompt=gap_reason,
                 base_models_list=civ_bases,
                 existing_local_matches=next_style_loras,
-                provider_override=provider_override,
+                provider_override=eff_provider,
                 use_vlm_rerank=True,
             )
             civ_res["triggered"] = True

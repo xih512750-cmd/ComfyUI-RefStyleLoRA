@@ -9,6 +9,14 @@
 
 ---
 
+## v2.2.1（2026-12-31）— 修复接入 Gemini / 第三方视觉 API 点击「开始视觉质检 & 补差对比」无响应与多协议兼容加固
+- **🔧 彻底根治「接入 Gemini / 其他 API 点视觉质检没反应」的 7 项隐患（`civitai_fallback.py` / `studio_engine.py` / `server_routes.py` / `rsl_api.js` / `refstyle_sidebar.js`）**：
+  - **前端零静默失败 + 就地反馈 + 4K 图自动压缩**：为 `🔬 开始视觉质检 & 补差对比` 补全 `catch` 异常捕获与全局点击兜底，按钮新增实时耗时读秒（`⏳ 视觉质检与补差中 (Ns)...`）并在第 4 步按钮正下方新增就地状态/报错提示框（不再藏在底栏）；发往 `/refstyle/refine_diff` 前自动将超大 2K/4K PNG 压缩至 1536px 高清 JPEG，彻底消除 ComfyUI HTTP 413 静默中断；
+  - **原生支持 Google Gemini REST & 全能 HTTP 400 自动降级**：除 OpenAI 兼容接口（`/v1beta/openai`）外，新增 **`Gemini 原生 REST`（`protocol="gemini"` / 自动识别无 `/openai` 的 Google 原生端点，走 `x-goog-api-key` 请求头与 `inlineData` 并过滤 `thought` 块）**；同时放宽 Gemini 2.5 / 3 思考模型 `max_tokens` 至 16384 并开启 JSON 输出 + 空正文/截断自动低思考重试，泛化 HTTP 400 降级逻辑以全面兼容 Gemini 2.5 Pro（`Budget 0`）、Gemini 2.0/1.5、OpenAI o1/o3/GPT-5（`max_completion_tokens`）及 OneAPI/NewAPI/OpenRouter 等第三方中转（含 HTTP 200 错误体识别与 429 限流退避重试）；
+  - **视觉质检容错与双模型分派对齐**：`visual_diff_refine` 全部数值字段改用正则宽容解析（容忍 `"84%"` / `"0.65 (推荐)"`），首次 JSON 解析异常自动低思考复跑；统一 `handle_refine_diff` / `handle_status` / 反推优化 / 异步 C 站补搜对 `style_provider_override`（画风专用服务商）的识别与路由。
+
+---
+
 ## v2.2.0（2026-12-30）— 升级插件内「⬇️ 一键自动更新」（安全校验 + 失败自动回滚 · 免手动下 ZIP 覆盖）
 - **🆕 自动更新横幅升级一键在线更新（`updater.py` / `server_routes.py` / `refstyle_sidebar.js`）**：
   - 在原有静默新版检测横幅上新增 **`⬇️ 一键更新`**（`POST /refstyle/apply_update`，严格本机回环防护 + 锁定 GitHub 官方下载域名 + ZIP CRC/防路径穿越/防符号链接/核心文件核验 + 原子覆盖与失败自动回滚）；

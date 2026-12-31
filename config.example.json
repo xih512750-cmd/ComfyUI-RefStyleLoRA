@@ -38,7 +38,7 @@
       "api_key": ""
     },
     "gemini": {
-      "label": "Google Gemini 官方 (OpenAI 兼容 · 视觉)",
+      "label": "Google Gemini 官方 (OpenAI 兼容 / 原生 REST 均支持)",
       "protocol": "openai",
       "api_base": "https://generativelanguage.googleapis.com/v1beta/openai",
       "model": "gemini-2.5-flash",

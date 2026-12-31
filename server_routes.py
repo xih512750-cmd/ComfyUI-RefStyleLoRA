@@ -344,16 +344,33 @@ def _serialize_match_for_ui(res: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def _is_provider_entry_ready(p: Dict[str, Any]) -> bool:
+    if not isinstance(p, dict):
+        return False
+    proto = str(p.get("protocol") or "openai").strip().lower()
+    api_base_low = str(p.get("api_base") or "").strip().lower()
+    is_local_ep = any(h in api_base_low for h in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
+    has_base_and_model = bool(api_base_low) and bool(str(p.get("model") or "").strip())
+    if proto == "ollama":
+        return bool(api_base_low)
+    if is_local_ep and has_base_and_model:
+        return True
+    return bool(p.get("has_key", False)) and has_base_and_model
+
+
 async def handle_status(request: web.Request) -> web.Response:
     try:
         cfg_safe = config_manager.get_sanitized_config()
         active_pid = cfg_safe.get("active_provider", "deepseek")
+        style_pid = str(cfg_safe.get("style_provider_override") or "").strip()
         providers = cfg_safe.get("providers") or {}
         active_p = providers.get(active_pid) or {}
-        api_base_low = str(active_p.get("api_base") or "").strip().lower()
-        is_local_ep = any(h in api_base_low for h in ("127.0.0.1", "localhost", "0.0.0.0", "[::1]"))
-        is_ollama = str(active_p.get("protocol") or "openai").lower() == "ollama"
-        provider_ready = bool(active_p.get("has_key", False)) or is_ollama or (is_local_ep and bool(active_p.get("model")))
+        style_p = providers.get(style_pid) or {} if style_pid else {}
+        active_ready = _is_provider_entry_ready(active_p)
+        style_ready = _is_provider_entry_ready(style_p) if style_pid else False
+        provider_ready = active_ready or style_ready
+        eff_pid = style_pid if (style_ready and not active_ready) else active_pid
+        eff_p = style_p if (style_ready and not active_ready) else active_p
         return web.json_response(
             {
                 "ok": True,
@@ -369,6 +386,7 @@ async def handle_status(request: web.Request) -> web.Response:
                     "analysis_hash_cache",
                     "prompt_lora_purifier",
                     "local_lmstudio_preset",
+                    "native_gemini_rest",
                     "fewshot_memory",
                     "always_hd_precision",
                     "permanent_100_civitai_compare",
@@ -389,15 +407,15 @@ async def handle_status(request: web.Request) -> web.Response:
                 },
                 "has_companion_refdirector": (config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector").is_dir(),
                 "dual_provider": {
-                    "style_provider_override": str(cfg_safe.get("style_provider_override") or ""),
+                    "style_provider_override": style_pid,
                     "character_provider_override": str(cfg_safe.get("character_provider_override") or ""),
                 },
                 "provider_status": {
-                    "active_provider": active_pid,
-                    "label": active_p.get("label", active_pid),
-                    "model": active_p.get("model", ""),
-                    "protocol": active_p.get("protocol", "openai"),
-                    "has_key": bool(active_p.get("has_key", False)),
+                    "active_provider": eff_pid,
+                    "label": eff_p.get("label", eff_pid),
+                    "model": eff_p.get("model", ""),
+                    "protocol": eff_p.get("protocol", "openai"),
+                    "has_key": bool(eff_p.get("has_key", False)),
                     "ready": provider_ready,
                     "thinking_mode": cfg_safe.get("thinking_mode", "high"),
                 },
@@ -855,7 +873,8 @@ async def handle_prompt_reverse(request: web.Request) -> web.Response:
     extra_instruction = str(body.get("extra_instruction") or "").strip()
     base_model = str(body.get("base_model") or "").strip()
     custom_base_model = str(body.get("custom_base_model") or "").strip()
-    provider_override = str(body.get("provider_override") or "").strip() or None
+    cfg_rev = config_manager.load_raw_config()
+    provider_override = str(body.get("provider_override") or "").strip() or str(cfg_rev.get("style_provider_override") or "").strip() or None
     lora_first_purify = bool(body.get("lora_first_purify", False))
     strip_outfit = bool(body.get("strip_outfit", False))
     aspect_id = str(body.get("aspect_id") or "").strip()
@@ -905,7 +924,8 @@ async def handle_prompt_optimize(request: web.Request) -> web.Response:
     user_instruction = str(body.get("user_instruction") or "").strip()
     base_model = str(body.get("base_model") or "").strip()
     custom_base_model = str(body.get("custom_base_model") or "").strip()
-    provider_override = str(body.get("provider_override") or "").strip() or None
+    cfg_opt = config_manager.load_raw_config()
+    provider_override = str(body.get("provider_override") or "").strip() or str(cfg_opt.get("style_provider_override") or "").strip() or None
     lora_first_purify = bool(body.get("lora_first_purify", False))
     strip_outfit = bool(body.get("strip_outfit", False))
     aspect_id = str(body.get("aspect_id") or "").strip()
@@ -1032,7 +1052,7 @@ async def handle_enrich_notes(request: web.Request) -> web.Response:
         base_model, custom_base_model, configured_def_prof
     )
     overwrite_existing = bool(body.get("overwrite_existing", False))
-    provider_override = str(body.get("provider_override") or "").strip() or None
+    provider_override = str(body.get("provider_override") or "").strip() or str(cfg.get("style_provider_override") or "").strip() or None
 
     def _run_enrich() -> Dict[str, Any]:
         tracker = civitai_fallback.TokenUsageTracker()
@@ -1149,7 +1169,8 @@ async def handle_refine_diff(request: web.Request) -> web.Response:
     user_feedback = str(body.get("user_feedback") or "").strip()
     max_single_weight = float(body.get("max_single_weight", 1.00))
     max_total_weight = float(body.get("max_total_weight", 3.50))
-    provider_override = str(body.get("provider_override") or "").strip() or None
+    cfg_ref = config_manager.load_raw_config()
+    provider_override = str(body.get("provider_override") or "").strip() or str(cfg_ref.get("style_provider_override") or "").strip() or None
     search_civitai_on_gap = bool(body.get("search_civitai_on_gap", True))
 
     def _run_refine() -> Dict[str, Any]:
@@ -1180,6 +1201,7 @@ async def handle_refine_diff(request: web.Request) -> web.Response:
         res = await asyncio.to_thread(_run_refine)
         return web.json_response(res)
     except Exception as e:
+        print(f"[RefStyleLoRA] /refstyle/refine_diff error: {civitai_fallback._sanitize_error_msg(str(e))}")
         return _json_err(str(e), status=500)
 
 
@@ -1209,7 +1231,8 @@ async def handle_civitai_search_async(request: web.Request) -> web.Response:
     max_single_weight = float(body.get("max_single_weight", 1.00))
     max_total_weight = float(body.get("max_total_weight", 3.50))
     clip_weight_ratio = float(body.get("clip_weight_ratio", 0.6))
-    provider_override = str(body.get("provider_override") or "").strip() or None
+    cfg_civ = config_manager.load_raw_config()
+    provider_override = str(body.get("provider_override") or "").strip() or str(cfg_civ.get("style_provider_override") or "").strip() or None
     cache_key = re.sub(r"[^a-f0-9]", "", str(body.get("cache_key") or "").strip().lower())[:32]
 
     def _run_async_civ() -> Dict[str, Any]:

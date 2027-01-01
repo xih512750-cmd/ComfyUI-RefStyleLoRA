@@ -291,6 +291,90 @@ def _save_preview_sidecar(
     return ""
 
 
+def _find_existing_local_lora_for_civitai(
+    *,
+    vid: int = 0,
+    mid: int = 0,
+    filename: str = "",
+    name: str = "",
+    trained_words: Optional[Sequence[str]] = None,
+) -> Optional[Dict[str, Any]]:
+    """Pre-download scan: is this Civitai LoRA already installed anywhere under models/loras?
+
+    Matching layers (same spirit as civitai_fallback.reconcile_civitai_with_local_library):
+      version_id / model_id in sidecars -> exact filename -> compact filename stem
+      (ignores case / spaces / '_' / '-' / '.') -> unique trigger word -> compact name.
+    Returns the installed entry with ``abs_path`` or None.
+    """
+    try:
+        installed = style_engine.collect_all_installed_loras_for_dedup()
+    except Exception:
+        return None
+    if not installed:
+        return None
+
+    def _hit(loc: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        out = dict(loc)
+        for rel in (loc.get("rel_posix"), loc.get("rel_path"), loc.get("filename")):
+            if not rel:
+                continue
+            rel_s = str(rel).replace("\\", os.sep).lstrip("/\\")
+            for root in style_engine.get_loras_root_dirs():
+                try:
+                    cand = (root / rel_s).resolve()
+                    cand.relative_to(root.resolve())
+                except Exception:
+                    continue
+                if cand.is_file():
+                    out["abs_path"] = str(cand)
+                    out["root_dir"] = str(root.resolve())
+                    return out
+        return None
+
+    v = int(vid or 0)
+    m = int(mid or 0)
+    if v or m:
+        for loc in installed:
+            lmid, lvid = civitai_fallback._extract_civitai_ids_from_url(str(loc.get("civitai_url") or ""))
+            if (v and lvid and int(lvid) == v) or (m and lmid and int(lmid) == m):
+                h = _hit(loc)
+                if h:
+                    return h
+    fn = str(filename or "").strip().lower()
+    if fn:
+        for loc in installed:
+            if str(loc.get("filename") or "").strip().lower() == fn:
+                h = _hit(loc)
+                if h:
+                    return h
+    ck = civitai_fallback._compact_alnum(Path(str(filename or "")).stem)
+    if len(ck) >= 4:
+        for loc in installed:
+            lck = civitai_fallback._compact_alnum(Path(str(loc.get("filename") or "")).stem)
+            if lck and lck == ck:
+                h = _hit(loc)
+                if h:
+                    return h
+    tws = [str(t or "").strip().lower() for t in (trained_words or []) if str(t or "").strip()]
+    if tws:
+        for loc in installed:
+            ltrigs = {str(t or "").strip().lower() for t in (loc.get("triggers") or [])}
+            if any(len(tw) >= 6 and tw in ltrigs for tw in tws):
+                h = _hit(loc)
+                if h:
+                    return h
+    cname = civitai_fallback._compact_alnum(name)
+    if len(cname) >= 8:
+        for loc in installed:
+            for lab in (loc.get("filename"), loc.get("display_name")):
+                cs = civitai_fallback._compact_alnum(Path(str(lab or "")).stem)
+                if cs and (cname in cs or (len(cs) >= 8 and cs in cname)):
+                    h = _hit(loc)
+                    if h:
+                        return h
+    return None
+
+
 def download_and_install_civitai_lora(
     *,
     download_url: str = "",
@@ -365,6 +449,29 @@ def download_and_install_civitai_lora(
     already_existed = False
     dest_path: Optional[Path] = None
     part_path: Optional[Path] = None
+
+    # Pre-download local scan: if this Civitai LoRA is already installed ANYWHERE under
+    # models/loras (even under a different name, folder, or a manually moved copy),
+    # reuse it and skip the network download entirely.
+    try:
+        _hitloc = _find_existing_local_lora_for_civitai(
+            vid=vid, mid=mid, filename=filename, name=name, trained_words=trained_words
+        )
+    except Exception:
+        _hitloc = None
+    if _hitloc and _hitloc.get("abs_path"):
+        try:
+            _hp = Path(_hitloc["abs_path"]).resolve()
+            _hp.relative_to(loras_root.resolve())
+            dest_path = _hp
+            already_existed = True
+            _set_dl_progress(
+                prog_key, status="done", percent=100, downloaded_mb=0.0, total_mb=0.0,
+                message="本地库已存在该 LoRA（预下载扫描命中），跳过下载",
+            )
+        except Exception:
+            dest_path = None
+            already_existed = False
 
     try:
         # Check if an exact expected filename already exists before hitting network

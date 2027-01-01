@@ -1140,6 +1140,35 @@ def _decode_b64_pil(raw_b64: str) -> Image.Image:
     return Image.open(io.BytesIO(base64.b64decode(s))).convert("RGB")
 
 
+async def handle_image_lora_meta(request: web.Request) -> web.Response:
+    """Read active LoRAs + exact weights from an image's own embedded metadata.
+
+    Used after dropping / grabbing the generated image so that the QA-refine
+    weight suggestions are based on the LoRA recipe that actually produced it
+    (same source LoRA Manager reads).
+    """
+    try:
+        body = await request.json()
+        if not isinstance(body, dict):
+            return _json_err("请求体必须是 JSON 对象")
+    except Exception:
+        return _json_err("无效的 JSON 请求体")
+    img_b64 = str(body.get("image_b64") or "").strip()
+    if not img_b64:
+        return _json_err("缺少图片数据")
+    if "base64," in img_b64:
+        img_b64 = img_b64.split("base64,", 1)[1]
+    try:
+        raw_bytes = base64.b64decode(img_b64)
+    except Exception as e:
+        return _json_err(f"图片解码失败：{e}")
+    try:
+        res = style_engine.extract_image_loras_for_refine(raw_bytes)
+        return web.json_response(res)
+    except Exception as e:
+        return _json_err(str(e), status=500)
+
+
 async def handle_refine_diff(request: web.Request) -> web.Response:
     try:
         body = await request.json()
@@ -1431,6 +1460,7 @@ def register_routes() -> bool:
         routes.post("/refstyle/download_lora")(handle_download_lora)
         routes.get("/refstyle/download_status")(handle_download_status)
         routes.post("/refstyle/refine_diff")(handle_refine_diff)
+        routes.post("/refstyle/image_lora_meta")(handle_image_lora_meta)
         routes.post("/refstyle/match")(handle_match)
         routes.post("/refstyle/civitai_search_async")(handle_civitai_search_async)
         routes.post("/refstyle/prompt_reverse")(handle_prompt_reverse)

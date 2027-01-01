@@ -2088,6 +2088,153 @@ def render_candidate_contact_sheet(candidates: Sequence[Dict[str, Any]], max_ite
 # Optional ComfyUI PNG Metadata Exact LoRA Extraction
 # ---------------------------------------------------------------------------
 
+def _iter_png_lora_entries(raw_bytes: bytes) -> List[Tuple[str, float, float]]:
+    """Return active (name, strength_model, strength_clip) from image metadata.
+
+    Supports the ComfyUI API prompt graph, the UI workflow graph and A1111
+    ``<lora:name:weight>`` text.  Handles the LoraManager loader
+    (``Lora Loader (LoraManager)`` / ``LoraLoaderLM``), native LoraLoader /
+    LoraLoaderModelOnly and Power Lora Loader.
+    """
+    try:
+        im = Image.open(io.BytesIO(raw_bytes))
+        info = getattr(im, "info", {}) or {}
+    except Exception:
+        return []
+
+    out: List[Tuple[str, float, float]] = []
+    seen_bases = set()
+
+    def _num(v, default=0.0):
+        try:
+            return float(v)
+        except Exception:
+            return default
+
+    def _push(name, sm, sc=None):
+        nm = re.sub(r"\.safetensors$", "", str(name or "").strip(), flags=re.I).replace("\\", "/").strip()
+        if not nm or nm.lower() == "none":
+            return
+        smf = _num(sm, 0.0)
+        scf = _num(sc, smf) if sc is not None else smf
+        if abs(smf) < 1e-4 and abs(scf) < 1e-4:
+            return
+        base = nm.split("/")[-1].lower()
+        if base in seen_bases:
+            return
+        seen_bases.add(base)
+        out.append((nm, smf, scf))
+
+    def _push_lm_entries(raw):
+        if isinstance(raw, str):
+            try:
+                raw = json.loads(raw)
+            except Exception:
+                return
+        if isinstance(raw, dict):
+            raw = [
+                (dict(v, name=v.get("name") or k) if isinstance(v, dict) else {"name": k})
+                for k, v in raw.items()
+            ]
+        if not isinstance(raw, list):
+            return
+        for e in raw:
+            if not isinstance(e, dict):
+                continue
+            if e.get("active") is False or e.get("on") is False:
+                continue
+            nm = e.get("name") or e.get("lora") or e.get("lora_name") or ""
+            sm = e.get("strength", e.get("strength_model", e.get("weight", 1.0)))
+            sc = e.get("clipStrength", e.get("strength_clip", sm))
+            _push(nm, sm, sc)
+
+    def _push_power_dicts(vals):
+        for it in vals or []:
+            if isinstance(it, dict) and it.get("on") and it.get("lora"):
+                sm = it.get("strength", 0.0)
+                sc = it.get("strengthTwo", sm)
+                _push(it.get("lora"), sm, sc)
+
+    # 1) ComfyUI API prompt graph
+    pr_raw = info.get("prompt")
+    if pr_raw:
+        try:
+            pr = json.loads(pr_raw) if isinstance(pr_raw, str) else pr_raw
+            for node in (pr.values() if isinstance(pr, dict) else []):
+                if not isinstance(node, dict):
+                    continue
+                ctype = str(node.get("class_type") or "")
+                low = ctype.lower()
+                inp = node.get("inputs") or {}
+                if ctype in ("Lora Loader (LoraManager)", "LoraLoaderLM") or "loramanager" in low:
+                    _push_lm_entries(inp.get("loras"))
+                elif "power lora loader" in low:
+                    _push_power_dicts([v for v in inp.values() if isinstance(v, dict)])
+                elif ctype == "LoraLoader" or ctype == "LoraLoaderModelOnly":
+                    if inp.get("lora_name"):
+                        sm = _num(inp.get("strength_model"), 1.0)
+                        sc = _num(inp.get("strength_clip"), sm)
+                        _push(inp.get("lora_name"), sm, sc)
+                elif "krea2multilora" in low:
+                    i = 1
+                    while f"lora_{i}" in inp or f"strength_{i}" in inp:
+                        nm = inp.get(f"lora_{i}")
+                        on = inp.get(f"lora_{i}_on", inp.get(f"on_{i}", True))
+                        if nm and str(nm) != "None" and on not in (False, 0, "false", "False", "0"):
+                            _push(nm, _num(inp.get(f"strength_{i}"), 0.6))
+                        i += 1
+        except Exception:
+            pass
+
+    # 2) ComfyUI UI workflow graph
+    if not out and info.get("workflow"):
+        try:
+            wf = json.loads(info["workflow"]) if isinstance(info["workflow"], str) else info["workflow"]
+            for node in (wf.get("nodes") or []):
+                if not isinstance(node, dict) or int(node.get("mode") or 0) in (2, 4):
+                    continue
+                ntype = str(node.get("type") or "")
+                low = ntype.lower()
+                wv = node.get("widgets_values") or []
+                if "loramanager" in low or ntype == "Lora Loader (LoraManager)":
+                    for v in wv:
+                        if isinstance(v, list) and any(isinstance(x, dict) and "name" in x for x in v[:3]):
+                            _push_lm_entries(v)
+                            break
+                elif "power lora loader" in low:
+                    _push_power_dicts(wv)
+                elif ntype == "LoraLoader" and len(wv) >= 3:
+                    _push(str(wv[0]), wv[1], wv[2])
+                elif ntype == "LoraLoaderModelOnly" and len(wv) >= 2:
+                    _push(str(wv[0]), wv[1], wv[1])
+        except Exception:
+            pass
+
+    # 3) A1111 / Forge parameters text
+    if not out and info.get("parameters"):
+        try:
+            for m in re.finditer(r"<lora:([^:>]+)(?::([^:>]+))?(?::([^>]+))?>", str(info["parameters"])):
+                _push(m.group(1).strip(), m.group(2) or 1.0, m.group(3) or m.group(2) or 1.0)
+        except Exception:
+            pass
+
+    return out
+
+
+def extract_image_loras_for_refine(raw_bytes: bytes) -> Dict[str, Any]:
+    """Read active LoRAs + exact weights from a generated image's embedded metadata.
+
+    Used by the QA-refine step so the VLM's weight suggestions are based on the
+    LoRA recipe that actually produced the placed image (like LoRA Manager does).
+    """
+    entries = _iter_png_lora_entries(raw_bytes)
+    loras = [
+        {"name": n, "strength_model": round(sm, 2), "strength_clip": round(sc, 2), "active": True}
+        for n, sm, sc in entries
+    ]
+    return {"ok": True, "count": len(loras), "loras": loras}
+
+
 def extract_comfyui_png_loras(
     raw_bytes: bytes,
     profile_name: str = "default_style",
@@ -2119,61 +2266,15 @@ def extract_comfyui_png_loras(
 
     extracted: List[Tuple[str, float, float]] = []
     seen_names = set()
-
-    def _add_lora(lname: str, sm: float, sc: float) -> None:
-        clean = str(lname or "").strip()
-        if not clean or clean.lower() == "none" or (abs(sm) < 1e-4 and abs(sc) < 1e-4):
-            return
-        norm = clean.replace("\\", "/")
+    for lname, sm, sc in _iter_png_lora_entries(raw_bytes):
+        norm = str(lname or "").replace("\\", "/")
         if _should_exclude(norm, exclude_tokens):
-            return
+            continue
         base_low = Path(norm).name.lower()
         if base_low in seen_names:
-            return
+            continue
         seen_names.add(base_low)
-        extracted.append((clean, float(sm), float(sc)))
-
-    if wf_raw:
-        try:
-            wf = json.loads(wf_raw) if isinstance(wf_raw, str) else wf_raw
-            for node in (wf.get("nodes") or []):
-                if not isinstance(node, dict) or int(node.get("mode") or 0) in (2, 4):
-                    continue
-                ntype = str(node.get("type") or "")
-                wv = node.get("widgets_values") or []
-                if "Power Lora Loader" in ntype:
-                    for item in wv:
-                        if isinstance(item, dict) and item.get("on") and item.get("lora"):
-                            sm = float(item.get("strength", 0.0))
-                            sc = float(item.get("strengthTwo", sm))
-                            _add_lora(str(item["lora"]), sm, sc)
-                elif ntype == "LoraLoader" and len(wv) >= 3:
-                    _add_lora(str(wv[0]), float(wv[1]), float(wv[2]))
-                elif ntype == "LoraLoaderModelOnly" and len(wv) >= 2:
-                    _add_lora(str(wv[0]), float(wv[1]), float(wv[1]))
-        except Exception:
-            pass
-
-    if not extracted and pr_raw:
-        try:
-            pr = json.loads(pr_raw) if isinstance(pr_raw, str) else pr_raw
-            for node in (pr.values() if isinstance(pr, dict) else []):
-                if not isinstance(node, dict):
-                    continue
-                ctype = str(node.get("class_type") or "")
-                inp = node.get("inputs") or {}
-                if "Power Lora Loader" in ctype:
-                    for k, v in inp.items():
-                        if str(k).startswith("lora_") and isinstance(v, dict) and v.get("on") and v.get("lora"):
-                            sm = float(v.get("strength", 0.0))
-                            sc = float(v.get("strengthTwo", sm))
-                            _add_lora(str(v["lora"]), sm, sc)
-                elif ctype in ("LoraLoader", "LoraLoaderModelOnly") and inp.get("lora_name"):
-                    sm = float(inp.get("strength_model", 0.0))
-                    sc = float(inp.get("strength_clip", sm))
-                    _add_lora(str(inp["lora_name"]), sm, sc)
-        except Exception:
-            pass
+        extracted.append((str(lname), float(sm), float(sc)))
 
     if not extracted:
         return None

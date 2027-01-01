@@ -130,6 +130,7 @@ function renderRefStylePanel(container) {
     refineRunning: false,
     autoRefineRunning: false,
     autoRefineStopFlag: false,
+    autoRejects: [],   // in-memory only: rejected (baseline -> plan) attempts; cleared on page reload, max 30
     civitaiInstallItems: {},
     activePasteTarget: "ref_a",
     // Auto-detected workflow aspect ratio (NO bulky 8-tile card!)
@@ -666,8 +667,12 @@ function renderRefStylePanel(container) {
             <button type="button" class="rsl-btn rsl-btn-primary" style="flex:1;" data-act="refine-run">🔬 开始视觉质检 & 补差对比</button>
           </div>
           <div class="rsl-btn-row" style="gap:5px;">
-            <button type="button" class="rsl-btn rsl-btn-accent rsl-btn-sm" style="flex:1; padding:7px 9px;" data-act="refine-auto-loop" data-role="auto-refine-btn">🤖 全自动出图并精修（初图→精修→对比 · 最多2轮）</button>
+            <button type="button" class="rsl-btn rsl-btn-accent rsl-btn-sm" style="flex:1; padding:7px 9px;" data-act="refine-auto-loop" data-role="auto-refine-btn">🤖 全自动出图并精修（最高分保留 · 掉分回滚 · 最多2轮）</button>
             <button type="button" class="rsl-btn rsl-btn-sm rsl-btn-danger rsl-hidden" data-act="refine-auto-stop" data-role="auto-refine-stop-btn">⏹ 停止</button>
+          </div>
+          <div data-role="auto-reject-bar" class="rsl-hidden" style="display:flex; align-items:center; justify-content:space-between; gap:6px; font-size:10.5px; color:#fca5a5; padding:2px 2px 0;">
+            <span data-role="auto-reject-count"></span>
+            <button type="button" class="rsl-btn rsl-btn-sm" data-act="auto-reject-clear" style="padding:2px 6px; font-size:10px;">清空否决记录</button>
           </div>
           <div data-role="refine-msg" class="rsl-toast rsl-toast-info rsl-hidden"></div>
 
@@ -1125,6 +1130,54 @@ function renderRefStylePanel(container) {
     let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
     if (!activeLoras.length) activeLoras = readActiveLorasFromCanvas();
     return activeLoras;
+  }
+
+  // ---- In-memory "rejected plans" memory (page-session only, never persisted) ----
+  function rslHash32(s) {
+    let h = 2166136261;
+    const str = String(s || "");
+    for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); }
+    return (h >>> 0).toString(16);
+  }
+  function autoBaselineKey(prompt, loras) {
+    const L = (loras || []).map((l) => [
+      String(l.rel_path || l.filename || l.name || ""),
+      Number(l.strength_model ?? 0).toFixed(2),
+      Number(l.strength_clip ?? 0).toFixed(2),
+    ]).sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+    return rslHash32(String(prompt || "") + "\u0001" + JSON.stringify(L) + "\u0001" + String(state.refineGenSeed ?? ""));
+  }
+  function autoPlanKey(rf) {
+    const adjs = (rf?.lora_adjustments || []).map((a) => [
+      String(a.action || ""), String(a.filename || a.display_name || ""),
+      Number(a.old_weight || 0).toFixed(2), Number(a.new_weight || 0).toFixed(2),
+    ]).sort();
+    return rslHash32(JSON.stringify(adjs) + "\u0001" + rslHash32(String(rf?.refined_prompt || "")) + "\u0001" + rslHash32(String(rf?.negative_prompt_patch_str || "")));
+  }
+  function findAutoReject(bk, pk) {
+    return (state.autoRejects || []).find((x) => x.baseKey === bk && x.planKey === pk) || null;
+  }
+  function autoPlanSummary(rf) {
+    const bits = (rf?.lora_adjustments || []).map((a) => `${a.display_name || a.filename || ""}: ${Number(a.old_weight || 0).toFixed(2)}→${Number(a.new_weight || 0).toFixed(2)} (${a.action || ""})`);
+    return (bits.join("; ") || "无 LoRA 改动") + ((rf?.refined_prompt || "").trim() ? " + 改写提示词" : "");
+  }
+  function autoAvoidFeedback(bk) {
+    const list = (state.autoRejects || []).filter((x) => x.baseKey === bk).slice(-3);
+    const lines = list.map((x, i) => `- 方案${i + 1}：${x.summary || "(同一套权重/提示词改动)"} → 实际只得到 ${x.to} 分（基线 ${x.from} 分）`).join("\n");
+    return `【被否决的方案——禁止重复】在完全相同的基线（同一提示词 + 同一 LoRA 权重 + 同 seed）上，下面这套建议已经实际跑过并且掉分：\n${lines}\n请给一条明显不同的调整：不要重复上面的 LoRA 权重改动或提示词改法，换其他 LoRA 或换方向。`;
+  }
+  function rememberAutoReject(bk, pk, from, to, summary) {
+    state.autoRejects.push({ baseKey: bk, planKey: pk, from: Number(from || 0), to: Number(to || 0), summary: String(summary || ""), ts: Date.now() });
+    while (state.autoRejects.length > 30) state.autoRejects.shift();
+    renderAutoRejectBar();
+  }
+  function renderAutoRejectBar() {
+    const bar = $('[data-role="auto-reject-bar"]');
+    if (!bar) return;
+    const n = (state.autoRejects || []).length;
+    bar.classList.toggle("rsl-hidden", n === 0);
+    const cnt = $('[data-role="auto-reject-count"]');
+    if (cnt) cnt.textContent = `🚫 已否决 ${n} 条（本页有效，刷新即清空）`;
   }
 
   function setMiniSlotImage(slot, fileOrDataUrl) {
@@ -2175,23 +2228,42 @@ function renderRefStylePanel(container) {
         setMiniSlotImage("refine_gen", currentImgB64);
       }
       const scores = [];
+      const MAX_ATTEMPTS = 2;   // 最多 2 次「应用 + 重跑」；每次重跑后都再评一次分
+      let attempts = 0;
+      let round = 0;
       let latestImgB64 = currentImgB64;
       const refCompressed = await compressImageDataUrl(state.imageB64, 1536, 0.90);
-      for (let round = 1; round <= 2; round++) {
+      let bestScore = -1;
+      let bestImgB64 = latestImgB64;
+      let bestSnapId = null;
+      let bestSeed = state.refineGenSeed;
+      let bestRf = null;
+      let bestMatches = null;
+      let bestCharMatches = null;
+      let lastApplied = null;
+      let pendingFeedback = "";
+      let reEvaluatingBest = false;
+      let avoidUsed = 0;
+      const MAX_AVOID_RETRY = 2;
+      while (true) {
+        round += 1;
         if (shouldStop()) break;
-        showRefineStatus(`🤖 [第 ${round}/2 轮] 正在视觉找茬并对比 C 站...`, "info");
+        showRefineStatus(`🤖 [第 ${round} 次质检] 正在视觉找茬并对比 C 站...`, "info");
         let curPrompt = pwEditor.value.trim();
         if (!curPrompt) { const cr = readPromptFromCanvas(); if (cr.ok && cr.text) { curPrompt = cr.text; pwEditor.value = curPrompt; } }
         await ensureRefineGenLoras();
         const activeLoras = getRefineCurrentLoras();
         const genCompressed = await compressImageDataUrl(latestImgB64, 1536, 0.90);
-        const rf = await apiPost("/refstyle/refine_diff", {
+        const evalBaselineKey = autoBaselineKey(curPrompt, activeLoras);
+        const uiFeedback = ($('[data-in="refine_feedback"]')?.value || "").trim();
+        const feedbackForCall = [uiFeedback, pendingFeedback].filter(Boolean).join("\n");
+        let rf = await apiPost("/refstyle/refine_diff", {
           ref_image_b64: refCompressed, gen_image_b64: genCompressed,
           current_loras: activeLoras, current_prompt: curPrompt,
           profile_name: $('[data-in="profile_name"]')?.value?.trim() || "",
           base_model: bm.id, custom_base_model: bm.customName,
           style_mode: $('[data-pw="style_mode"]')?.value || "natural_en",
-          user_feedback: ($('[data-in="refine_feedback"]')?.value || "").trim(),
+          user_feedback: feedbackForCall,
           max_single_weight: Number($('[data-in="max_single_weight"]')?.value || 1.0),
           max_total_weight: Number($('[data-in="max_total_weight"]')?.value || 3.5),
           search_civitai_on_gap: Boolean($('[data-in="refine_search_civitai"]')?.checked ?? true),
@@ -2199,11 +2271,90 @@ function renderRefStylePanel(container) {
         if (!rf?.ok) { showRefineStatus(`❌ 第 ${round} 轮质检失败：${rf?.error || "未知错误"}`, "err"); break; }
         renderRefineResultPanel(rf);
         recordAndFormatTokens(rf.token_usage);
+        const evalPlanKey = autoPlanKey(rf);
+        const rejectedBefore = findAutoReject(evalBaselineKey, evalPlanKey);
+        if (rejectedBefore) {
+          if (avoidUsed < MAX_AVOID_RETRY) {
+            avoidUsed += 1;
+            pendingFeedback = autoAvoidFeedback(evalBaselineKey);
+            showRefineStatus(`⛔ 这条方案已被否决（${rejectedBefore.from}→${rejectedBefore.to}）→ 自动让 AI 换一条（${avoidUsed}/${MAX_AVOID_RETRY}）…`, "info");
+            continue;
+          }
+          showRefineStatus(`⛔ 这条方案已被否决；自动换方案 ${MAX_AVOID_RETRY} 次仍没换出新方案，停止。请手动改一下提示词或 LoRA 权重。`, "info");
+          break;
+        }
+        pendingFeedback = "";
         const sc = Number(rf.similarity_score || 0);
-        scores.push(sc);
-        if (sc >= 90) { showRefineStatus(`🎉 契合度达 ${sc}/100，全自动精修完成！`, "ok"); break; }
+        const prevBest = bestScore;
+        if (reEvaluatingBest) {
+          // 回滚后对“最高分那一版”的再次评估：只为换一条新方案，不按掉分处理
+          reEvaluatingBest = false;
+          if (sc >= 90) { showRefineStatus(`🎉 契合度达 ${sc}/100，全自动精修完成！`, "ok"); break; }
+        } else {
+          scores.push(sc);
+          if (sc > bestScore) {
+            // 新的最高分：把“刚产出这张图的整套状态”存快照（之后掉分时回滚到这里）
+            bestScore = sc;
+            bestImgB64 = latestImgB64;
+            bestSeed = state.refineGenSeed;
+            bestRf = rf;
+            try {
+              bestMatches = JSON.parse(JSON.stringify(state.editedMatches || []));
+              bestCharMatches = JSON.parse(JSON.stringify(state.editedCharMatches || []));
+              const snap = pushHistorySnapshot(`自动闭环 · 最高分 ${sc}`);
+              bestSnapId = snap?.id || null;
+              syncUndoHistoryUI();
+            } catch {}
+          }
+          if (sc >= 90) { showRefineStatus(`🎉 契合度达 ${sc}/100，全自动精修完成！`, "ok"); break; }
+          // 本轮分数没有高过之前的最高分 → 不接受这次改法，回滚到最高分那一版
+          if (round > 1 && sc <= prevBest) {
+            // 这是一次被否决的尝试：从进度串里去掉，别让下一次“换方案完成”的横幅还引用它
+            if (scores[scores.length - 1] === sc) scores.pop();
+            let rolled = false;
+            if (bestSnapId) {
+              try {
+                const ur = restoreHistorySnapshot(bestSnapId, {
+                  onPromptRestored: (t) => setPromptWithSegments(t),
+                  onResolutionRestored: (w, h) => { state.workflowW = w; state.workflowH = h; syncActiveWorkflowAspect(true); },
+                });
+                rolled = Boolean(ur?.ok);
+              } catch {}
+            }
+            if (rolled) {
+              try {
+                if (bestMatches) state.editedMatches = bestMatches;
+                if (bestCharMatches) state.editedCharMatches = bestCharMatches;
+              } catch {}
+              state.refineGenSeed = bestSeed;
+              try { lockCanvasSeed(bestSeed); } catch {}
+              if (bestRf) { state.lastRefineResult = bestRf; renderRefineResultPanel(bestRf); }
+              latestImgB64 = bestImgB64;
+              setMiniSlotImage("refine_gen", bestImgB64);
+              try { renderEditableStyleMatchesList(bm.displayName); } catch {}
+              showCompareSlider(firstImgB64, bestImgB64, `🏆 最高 ${bestScore} 分（试到 ${sc} 分更低 → 已回滚）`);
+              showRefineStatus(`⚠️ 本轮 ${sc} 分，低于最高 ${bestScore} 分 → 已回滚到 ${bestScore} 分那版。`, "info");
+            } else {
+              showRefineStatus(`⚠️ 本轮 ${sc} 分，低于最高 ${bestScore} 分（没有可用的回滚快照，未回滚）。`, "info");
+            }
+            try { if (lastApplied) rememberAutoReject(lastApplied.baseKey, lastApplied.planKey, lastApplied.from, sc, lastApplied.summary); } catch {}
+            if (attempts < MAX_ATTEMPTS && avoidUsed < MAX_AVOID_RETRY) {
+              avoidUsed += 1;
+              pendingFeedback = autoAvoidFeedback(evalBaselineKey);
+              reEvaluatingBest = true;
+              showRefineStatus(`↩️ 已回滚到 ${bestScore} 分 → 自动让 AI 换一条不同的方案（${avoidUsed}/${MAX_AVOID_RETRY}）…`, "info");
+              continue;
+            }
+            break;
+          }
+        }
         if (shouldStop()) break;
+        if (attempts >= MAX_ATTEMPTS) {
+          showRefineStatus(`🏁 已完成最多 ${MAX_ATTEMPTS} 轮调整，停在最高分 ${bestScore} 分这一版。`, "ok");
+          break;
+        }
         showRefineStatus(`🤖 当前 ${sc} 分 → 应用精修并锁种复跑第 ${round} 轮...`, "info");
+        lastApplied = { baseKey: evalBaselineKey, planKey: evalPlanKey, from: sc, summary: autoPlanSummary(rf) };
         applyRefinePlanToCanvas(rf, { snapshotLabel: `自动闭环第${round}轮`, lockSeed: true });
         const genNext = await submitGraphAndWaitForOutput(180000, shouldStop);
         if (!genNext.ok) { showRefineStatus(genNext.stopped ? "⏹ 已停止。" : `❌ 复跑失败：${genNext.error}`, genNext.stopped ? "info" : "err"); break; }
@@ -2211,6 +2362,7 @@ function renderRefStylePanel(container) {
         if (genNext.seed != null) state.refineGenSeed = genNext.seed;
         setMiniSlotImage("refine_gen", latestImgB64);
         showCompareSlider(firstImgB64, latestImgB64, `📈 ${scores.join("分 → ")}分 · 第 ${round} 轮完成`);
+        attempts += 1;
       }
     } catch (err) {
       console.error("[RefStyleLoRA] runAutoRefineLoop error:", err);
@@ -2860,6 +3012,10 @@ function renderRefStylePanel(container) {
     } else if (act === "refine-auto-stop") {
       state.autoRefineStopFlag = true;
       showRefineStatus("⏹ 正在等待当前步骤结束后停止...", "info");
+    } else if (act === "auto-reject-clear") {
+      state.autoRejects = [];
+      renderAutoRejectBar();
+      showRefineStatus("🧹 已清空本页的否决记录。", "info");
     } else if (act === "refine-apply") {
       const ar = applyRefinePlanToCanvas(state.lastRefineResult, { lockSeed: Boolean($('[data-in="refine_lock_seed"]')?.checked) });
       showRefineStatus(ar.message, ar.ok ? "ok" : "err");

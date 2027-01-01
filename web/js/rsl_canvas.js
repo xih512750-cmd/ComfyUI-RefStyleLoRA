@@ -597,11 +597,8 @@ export function applyLorasToCanvas(
     const kept = [];
     for (const ex of existingList) {
       if (!ex?.name) continue;
-      if (replaceOldStyleLoras) {
-        const keepTool = isToolOrControlLora(ex.name);
-        const keepChar = isCharacterLora(ex.name) && !hasNewCharacterLora;
-        if (!keepTool && !keepChar) continue;
-      }
+      // Do not remove / deactivate LoRAs already loaded in the LoraManager loader:
+      // keep the whole list, only activate the requested rows + set their weights below.
       kept.push({ ...ex });
     }
 
@@ -653,8 +650,8 @@ export function applyLorasToCanvas(
     return {
       ok: true,
       message: hasNewCharacterLora
-        ? `⚡ 已将 ${selectedItems.length} 款 LoRA（含角色 + 风格）写入「${node.title || node.type}」！`
-        : `⚡ 已将 ${selectedItems.length} 款风格 LoRA 写入「${node.title || node.type}」！（已保留角色/工具）`,
+        ? `⚡ 已将 ${selectedItems.length} 款 LoRA（含角色 + 风格）写入「${node.title || node.type}」！原有已加载 LoRA 保留不动。`
+        : `⚡ 已将 ${selectedItems.length} 款风格 LoRA 写入「${node.title || node.type}」！原有已加载 LoRA 保留不动。`,
     };
   }
 

@@ -123,6 +123,9 @@ function renderRefStylePanel(container) {
     refNaturalH: 0,
     refineGenB64: "",
     refineGenSeed: null,
+    refineGenLoras: null,     // [{name, strength_model, strength_clip}] read from the placed image's metadata
+    refineGenLorasFor: "",
+    refineGenLorasPromise: null,
     lastRefineResult: null,
     refineRunning: false,
     autoRefineRunning: false,
@@ -653,6 +656,7 @@ function renderRefStylePanel(container) {
               <img data-role="refine-gen-img" class="rsl-hidden" />
             </div>
           </div>
+          <div data-role="refine-gen-lora-note" style="font-size:10.5px; color:#93c5fd; margin:2px 0 4px;"></div>
           <input class="rsl-input" data-in="refine_feedback" style="font-size:11px;" placeholder="可选吐槽（优先修复）：如「逆光不够亮、脸色偏灰、线稿偏粗」" />
           <label class="rsl-check-row" style="font-size:11px; color:#93c5fd;">
             <input type="checkbox" data-in="refine_search_civitai" checked />
@@ -1058,6 +1062,71 @@ function renderRefStylePanel(container) {
     reader.readAsDataURL(file);
   }
 
+  function refreshRefineGenLoras(dataUrl) {
+    // Read the LoRA recipe baked into the generated image (same source LoRA Manager reads).
+    state.refineGenLoras = null;
+    state.refineGenLorasFor = dataUrl;
+    const note = $('[data-role="refine-gen-lora-note"]');
+    if (note) { note.textContent = "🏷️ 正在读取成图里的 LoRA 元数据…"; note.style.color = "#93c5fd"; }
+    const p = (async () => {
+      try {
+        const res = await apiPost("/refstyle/image_lora_meta", { image_b64: dataUrl });
+        if (state.refineGenB64 !== dataUrl) return;
+        const list = res?.ok && Array.isArray(res.loras) ? res.loras : [];
+        state.refineGenLoras = list;
+        if (note) {
+          note.textContent = list.length
+            ? `🏷️ 成图 LoRA（${list.length}）· ` + list.map((l) => `${l.name} ${Number(l.strength_model).toFixed(2)}`).join(" · ")
+            : "";
+        }
+        if (list.length) {
+          showToast("main-msg", `🏷️ 已从成图元数据读到 ${list.length} 款 LoRA（权重以图片里为准）——精修建议会按它们来。`, "ok");
+        }
+      } catch (e) {
+        if (state.refineGenB64 === dataUrl) {
+          state.refineGenLoras = [];
+          if (note) note.textContent = "";
+        }
+      }
+    })();
+    state.refineGenLorasPromise = p;
+    return p;
+  }
+
+  async function ensureRefineGenLoras() {
+    if (state.refineGenLorasPromise) { try { await state.refineGenLorasPromise; } catch {} }
+  }
+
+  function imageMetaLorasToCurrent() {
+    const list = Array.isArray(state.refineGenLoras) ? state.refineGenLoras : [];
+    return list.map((l) => {
+      const stem = String(l.name || "").replace(/\\/g, "/").replace(/\.safetensors$/i, "");
+      const base = stem.split("/").pop() || stem;
+      const w = Number(l.strength_model);
+      const cw = Number(l.strength_clip);
+      return {
+        rel_path: stem,
+        rel_posix: stem,
+        filename: base + ".safetensors",
+        display_name: base,
+        slot: "general",
+        slot_label: "图片元数据",
+        strength_model: Number.isFinite(w) ? w : 0.5,
+        strength_clip: Number.isFinite(cw) ? cw : (Number.isFinite(w) ? w : 0.5),
+        checked: true,
+        from_image_metadata: true,
+      };
+    });
+  }
+
+  function getRefineCurrentLoras() {
+    // Prefer the LoRA recipe read from the generated image's own metadata.
+    if (Array.isArray(state.refineGenLoras) && state.refineGenLoras.length) return imageMetaLorasToCurrent();
+    let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
+    if (!activeLoras.length) activeLoras = readActiveLorasFromCanvas();
+    return activeLoras;
+  }
+
   function setMiniSlotImage(slot, fileOrDataUrl) {
     if (slot !== "refine_gen") return;
     const applyDataUrl = (dataUrl) => {
@@ -1066,6 +1135,7 @@ function renderRefStylePanel(container) {
       const hint = $('[data-role="refine-gen-hint"]');
       if (img) { img.src = dataUrl; img.classList.remove("rsl-hidden"); }
       if (hint) hint.classList.add("rsl-hidden");
+      refreshRefineGenLoras(dataUrl);
     };
     if (typeof fileOrDataUrl === "string") { applyDataUrl(fileOrDataUrl); return; }
     if (!fileOrDataUrl || !fileOrDataUrl.type?.startsWith("image/")) return;
@@ -1078,6 +1148,11 @@ function renderRefStylePanel(container) {
     if (slot !== "refine_gen") return;
     state.refineGenB64 = "";
     state.refineGenSeed = null;
+    state.refineGenLoras = null;
+    state.refineGenLorasFor = "";
+    state.refineGenLorasPromise = null;
+    const note = $('[data-role="refine-gen-lora-note"]');
+    if (note) note.textContent = "";
     $('[data-role="refine-gen-img"]')?.classList.add("rsl-hidden");
     $('[data-role="refine-gen-hint"]')?.classList.remove("rsl-hidden");
   }
@@ -2107,8 +2182,8 @@ function renderRefStylePanel(container) {
         showRefineStatus(`🤖 [第 ${round}/2 轮] 正在视觉找茬并对比 C 站...`, "info");
         let curPrompt = pwEditor.value.trim();
         if (!curPrompt) { const cr = readPromptFromCanvas(); if (cr.ok && cr.text) { curPrompt = cr.text; pwEditor.value = curPrompt; } }
-        let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
-        if (!activeLoras.length) activeLoras = readActiveLorasFromCanvas();
+        await ensureRefineGenLoras();
+        const activeLoras = getRefineCurrentLoras();
         const genCompressed = await compressImageDataUrl(latestImgB64, 1536, 0.90);
         const rf = await apiPost("/refstyle/refine_diff", {
           ref_image_b64: refCompressed, gen_image_b64: genCompressed,
@@ -2745,10 +2820,8 @@ function renderRefStylePanel(container) {
         const bm = getSelectedBaseModelInfo();
         let curPrompt = pwEditor.value.trim();
         if (!curPrompt) { const cr = readPromptFromCanvas(); if (cr.ok && cr.text) { curPrompt = cr.text; pwEditor.value = curPrompt; } }
-        let activeLoras = [...state.editedCharMatches.filter((m) => m.checked), ...state.editedMatches.filter((m) => m.checked)];
-        if (!activeLoras.length) {
-          try { activeLoras = readActiveLorasFromCanvas(); } catch { activeLoras = []; }
-        }
+        await ensureRefineGenLoras();
+        const activeLoras = getRefineCurrentLoras();
         const [refCompressed, genCompressed] = await Promise.all([
           compressImageDataUrl(state.imageB64, 1536, 0.90),
           compressImageDataUrl(state.refineGenB64, 1536, 0.90),

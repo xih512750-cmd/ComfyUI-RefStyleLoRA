@@ -857,7 +857,8 @@ export function findPrimaryPositivePromptWidget() {
 export function readPromptFromCanvas() {
   const found = findPrimaryPositivePromptWidget();
   if (!found.ok) return found;
-  return { ok: true, text: found.widget.value || "", nodeName: found.node.title || found.node.type };
+  const target = resolvePromptWriteTarget(found);
+  return { ok: true, text: target.widget.value || "", nodeName: target.node.title || target.node.type, via: target.via };
 }
 
 export function writePromptToCanvas(newPrompt) {
@@ -865,11 +866,13 @@ export function writePromptToCanvas(newPrompt) {
   if (!clean) return { ok: false, message: "提示词框为空，无法写入画布。" };
   const found = findPrimaryPositivePromptWidget();
   if (!found.ok) return found;
-  setNodeWidgetVal(found.node, found.widget, clean);
-  found.node.setDirtyCanvas?.(true, true);
-  found.graph.setDirtyCanvas?.(true, true);
+  const target = resolvePromptWriteTarget(found);
+  setNodeWidgetVal(target.node, target.widget, clean);
+  target.node.setDirtyCanvas?.(true, true);
+  target.graph.setDirtyCanvas?.(true, true);
   app?.canvas?.setDirty?.(true, true);
-  return { ok: true, message: `✍️ 已写入正面提示词到「${found.node.title || found.node.type}」！` };
+  const extra = target.via === "k2_editorial_override" ? "（覆盖提示词）" : (target.via === "upstream_text" ? "（上游文本框）" : "");
+  return { ok: true, message: `✍️ 已写入正面提示词到「${target.node.title || target.node.type}」${extra}！` };
 }
 
 // ---------------------------------------------------------------------------
@@ -893,6 +896,89 @@ export function getGraphNodeById(graph, nodeId) {
     if (localHit) return localHit;
   }
   return collectCanvasNodes().nodes.find((n) => n && n.id === nodeId) || null;
+}
+
+function _promptLinkOriginNode(graph, linkId) {
+  const lk = getGraphLinkById(graph, linkId);
+  if (!lk) return null;
+  const originId = Array.isArray(lk) ? lk[1] : lk.origin_id;
+  return getGraphNodeById(graph, originId);
+}
+
+function _promptInputIsLinked(node, widgetName) {
+  return (node?.inputs || []).some((inp) => inp && inp.name === widgetName && inp.link != null);
+}
+
+/**
+ * Find where the positive prompt text REALLY lives.
+ *
+ * In K2-Editorial workflows the CLIPTextEncode node ("正向编码") has its `text`
+ * input wired to a chain of StringConcatenate nodes, ending at the
+ * K2EditorialBuilder's 「覆盖提示词」 field.  A linked widget's value is ignored
+ * by ComfyUI, so writing to CLIPTextEncode.text does nothing.
+ *
+ * Walk upstream through the text links and:
+ *   1) prefer K2EditorialBuilder → 「覆盖提示词」 (override prompt)
+ *   2) else any upstream node with a writable prompt-ish text widget
+ *   3) else fall back to the old target (direct write).
+ */
+export function resolvePromptWriteTarget(found = null) {
+  const f = found || findPrimaryPositivePromptWidget();
+  if (!f || !f.ok) return f;
+  const graph = f.graph;
+  if (!_promptInputIsLinked(f.node, f.widget.name)) return { ...f, via: "direct" };
+
+  const textInputs = (f.node.inputs || []).filter((i) => i && i.link != null &&
+    ["text", "prompt"].includes(String(i.name || "").toLowerCase()));
+  const seedInputs = textInputs.length ? textInputs : (f.node.inputs || []).filter((i) => i && i.link != null);
+  if (!seedInputs.length) return { ...f, via: "direct" };
+
+  const visited = new Set([f.node]);
+  const queue = [];
+  for (const inp of seedInputs) {
+    const up = _promptLinkOriginNode(graph, inp.link);
+    if (up && !visited.has(up)) queue.push(up);
+  }
+  let bestText = null;
+  let editorial = null;
+  while (queue.length) {
+    const node = queue.shift();
+    if (!node || visited.has(node)) continue;
+    visited.add(node);
+    // Muted / bypassed nodes do not contribute to the queued prompt — never write there.
+    if (node.mode === 2 || node.mode === 4) continue;
+    const ty = String(node.type || "");
+    if (ty === "K2EditorialBuilder" || /editorial/i.test(ty)) {
+      const w = (node.widgets || []).find((x) => x && /覆盖提示词|override/i.test(String(x.name || "")));
+      if (w && typeof w.value === "string" && !_promptInputIsLinked(node, w.name)) editorial = { node, widget: w };
+    }
+    // A StringConcatenate node whose string_a/string_b field already holds a long literal prompt
+    // (e.g. 「全局正文」 typed straight into the node when the K2 template is bypassed).
+    for (const w of (node.widgets || [])) {
+      if (!w || typeof w.value !== "string" || _promptInputIsLinked(node, w.name)) continue;
+      const nm = String(w.name || "");
+      const valLen = w.value.trim().length;
+      if (valLen <= 0) continue;
+      const namedPrompt = /提示词|正文|^prompt$|^text$/i.test(nm) ||
+        (/string|text|prompt/i.test(ty) && nm.toLowerCase() === "value");
+      const concatLiteral = /^string_[ab]$/i.test(nm);
+      if (!namedPrompt && !concatLiteral) continue;
+      if (!bestText || valLen > bestText.len) bestText = { node, widget: w, len: valLen };
+    }
+    for (const inp of (node.inputs || [])) {
+      if (!inp || inp.link == null) continue;
+      const nm = String(inp.name || "").toLowerCase();
+      if (["clip", "model", "vae", "conditioning", "latent", "mask"].includes(nm)) continue;
+      const up = _promptLinkOriginNode(graph, inp.link);
+      if (up && !visited.has(up)) queue.push(up);
+    }
+  }
+  // If an ACTIVE K2 editorial builder is in the chain, its 「覆盖提示词」 is the intended override field.
+  // If it is bypassed / absent and a StringConcatenate field already holds literal prompt text
+  // (e.g. 「全局正文」 typed straight into the node), write into that field instead.
+  if (editorial) return { ok: true, graph, node: editorial.node, widget: editorial.widget, via: "k2_editorial_override" };
+  if (bestText) return { ok: true, graph, node: bestText.node, widget: bestText.widget, via: "upstream_text" };
+  return { ...f, via: "direct" };
 }
 
 export function findPrimaryNegativePromptWidget() {
@@ -1409,9 +1495,10 @@ export function pushHistorySnapshot(label = "画布写入") {
   try {
     const pf = findPrimaryPositivePromptWidget();
     if (pf && pf.ok && pf.node && pf.widget) {
-      snap.promptNodeId = pf.node.id;
-      snap.promptWidgetName = pf.widget.name;
-      snap.promptText = String(pf.widget.value ?? "");
+      const pt = resolvePromptWriteTarget(pf);
+      snap.promptNodeId = pt.node.id;
+      snap.promptWidgetName = pt.widget.name;
+      snap.promptText = String(pt.widget.value ?? "");
     }
   } catch {}
 

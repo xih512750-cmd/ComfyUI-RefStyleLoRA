@@ -2759,6 +2759,7 @@ function renderRefStylePanel(container) {
       showToast("main-msg", ur.message, ur.ok ? "ok" : "err");
     } else if (act === "pw-write-canvas") {
       const r = writePromptToCanvas(pwEditor.value);
+      if (r.ok) { const back = readPromptFromCanvas(); if (back.ok) setPromptWithSegments(back.text); }
       showToast("main-msg", r.message, r.ok ? "ok" : "err");
     } else if (act === "pw-apply-all") {
       pushHistorySnapshot("一键写入画布");
@@ -2776,6 +2777,7 @@ function renderRefStylePanel(container) {
         const pr = writePromptToCanvas(pwEditor.value.trim());
         msgs.push(pr.message);
         if (!pr.ok) allOk = false;
+        else { const back = readPromptFromCanvas(); if (back.ok) setPromptWithSegments(back.text); }
       }
       if (state.arModifiedByUser) {
         const arRes = applyResolutionToCanvas(state.workflowW, state.workflowH);

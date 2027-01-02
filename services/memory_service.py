@@ -1,15 +1,8 @@
 """
-Zero-VRAM Ground-Truth Few-Shot Recipe Memory Engine for ComfyUI-RefStyleLoRA.
+Zero-VRAM Ground-Truth Few-Shot Recipe Memory & Negative Pitfall Service
+for ComfyUI-RefStyleLoRA.
 
-Unifies three real ground-truth (Image -> Verified LoRA Stack + Real Weights) pools:
-  1. User's explicitly saved verified recipes (`ComfyUI/user/.../recipe_memory/recipes.json`)
-     — saved with 1 click ("⭐ 记住配方" on Match Results or after Visual QC Refinement)
-  2. User's ⭐ collected Style Corridor cards (`ComfyUI/user/.../gallery/user_gallery.json`)
-  3. Built-in 72 curated Style Corridor cards that carry verified LoRA recipes
-
-During style recognition, retrieves the Top 2-3 visually closest real recipes using
-fast cached pure-PIL tone + physics descriptors (<15ms, 0 VRAM) and formats them as
-concise Few-Shot calibration anchors for VLM weight & synergy calibration!
+Services layer (leaf): depends ONLY on stdlib, NumPy, Pillow, `infra.config`, and `domain.visual_metrics`.
 """
 
 from __future__ import annotations
@@ -25,22 +18,20 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import numpy as np
 from PIL import Image, ImageOps
 
-try:
-    from . import config_manager, style_engine
-except ImportError:
-    import config_manager  # type: ignore
-    import style_engine  # type: ignore
+from ..domain import visual_metrics
+from ..infra import config
 
-_BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
-_BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
+_BUILD_PROVENANCE_B64 = config._BUILD_PROVENANCE_B64
+_BUILD_PROVENANCE_ID = config._BUILD_PROVENANCE_ID
 
 MAX_USER_RECIPES = 120
+MAX_PITFALLS = 120
 
 
 def _load_optional_sibling_corridor() -> Tuple[List[Dict[str, Any]], Optional[Path]]:
     """Zero-hard-dependency optional read of companion ComfyUI-RefDirector 72-card corridor anchors."""
     try:
-        sib_dir = config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector" / "assets" / "style_gallery"
+        sib_dir = config.PLUGIN_DIR.parent / "ComfyUI-RefDirector" / "assets" / "style_gallery"
         cat_p = sib_dir / "gallery_catalog.json"
         if cat_p.is_file():
             data = json.loads(cat_p.read_text(encoding="utf-8"))
@@ -52,17 +43,17 @@ def _load_optional_sibling_corridor() -> Tuple[List[Dict[str, Any]], Optional[Pa
 
 
 def _recipes_json_path() -> Path:
-    return config_manager.get_recipe_memory_dir() / "recipes.json"
+    return config.get_recipe_memory_dir() / "recipes.json"
 
 
 def _thumbs_dir() -> Path:
-    d = config_manager.get_recipe_memory_dir() / "thumbs"
+    d = config.get_recipe_memory_dir() / "thumbs"
     d.mkdir(parents=True, exist_ok=True)
     return d
 
 
 def _vec_cache_path() -> Path:
-    return config_manager.get_recipe_memory_dir() / "gallery_vec_cache.json"
+    return config.get_recipe_memory_dir() / "gallery_vec_cache.json"
 
 
 def _load_user_recipes() -> List[Dict[str, Any]]:
@@ -86,7 +77,7 @@ def _save_user_recipes(items: List[Dict[str, Any]]) -> None:
 
 
 def _compute_image_descriptor(im: Image.Image) -> List[float]:
-    tone = style_engine.compute_tone_descriptor(im)
+    tone = visual_metrics.compute_tone_descriptor(im)
     return [round(float(x), 4) for x in tone.tolist()]
 
 
@@ -160,7 +151,7 @@ def save_verified_recipe(
     thumb_name = f"{mem_id}.webp"
     thumb.save(_thumbs_dir() / thumb_name, "WEBP", quality=80, method=5)
 
-    base_spec = config_manager.resolve_base_model_spec(base_model)
+    base_spec = config.resolve_base_model_spec(base_model)
     auto_title = title.strip()[:48] or " + ".join(x["display_name"][:14] for x in clean_loras[:3])
     entry = {
         "id": mem_id,
@@ -221,7 +212,6 @@ def _collect_memory_pool(base_model_id: str) -> List[Dict[str, Any]]:
     bm = str(base_model_id or "krea2").strip().lower()
     pool: List[Dict[str, Any]] = []
 
-    # 1) User-saved verified recipes (highest priority weight boost)
     for it in _load_user_recipes():
         it_bm = str(it.get("base_model") or "krea2").strip().lower()
         if bm != "all" and it_bm != bm:
@@ -238,7 +228,6 @@ def _collect_memory_pool(base_model_id: str) -> List[Dict[str, Any]]:
             "origin": "用户实战记忆",
         })
 
-    # 2) Optional zero-hard-dependency companion ComfyUI-RefDirector corridor cards with verified LoRAs
     vec_cache = _load_vec_cache()
     cache_dirty = False
     b_cards, sib_dir = _load_optional_sibling_corridor()
@@ -299,16 +288,16 @@ def retrieve_fewshot_cases(
     min_similarity: float = 0.62,
 ) -> List[Dict[str, Any]]:
     """Retrieve Top-K visually closest ground-truth LoRA recipes (<15ms, 0 VRAM)."""
-    base_spec = config_manager.resolve_base_model_spec(base_model)
+    base_spec = config.resolve_base_model_spec(base_model)
     pool = _collect_memory_pool(base_spec["id"])
     if not pool:
         return []
 
-    ref_tone = style_engine.compute_tone_descriptor(reference_image)
+    ref_tone = visual_metrics.compute_tone_descriptor(reference_image)
     scored: List[Tuple[float, float, Dict[str, Any]]] = []
     for item in pool:
         try:
-            sim = style_engine.compute_tone_harmony(ref_tone, np.asarray(item["tone_vec"], dtype=np.float32))
+            sim = visual_metrics.compute_tone_harmony(ref_tone, np.asarray(item["tone_vec"], dtype=np.float32))
         except Exception:
             continue
         if sim < min_similarity:
@@ -351,14 +340,11 @@ def format_fewshot_prompt_block(cases: Sequence[Dict[str, Any]]) -> str:
 
 
 # ===========================================================================
-# v1.8.1 Negative Pitfall Memory (👎 Avoid / Conflict) + Sweet-Spot Weight Calibration
+# Negative Pitfall Memory (👎 Avoid / Conflict) + Sweet-Spot Weight Calibration
 # ===========================================================================
 
-MAX_PITFALLS = 120
-
-
 def _constraints_json_path() -> Path:
-    return config_manager.get_recipe_memory_dir() / "constraints.json"
+    return config.get_recipe_memory_dir() / "constraints.json"
 
 
 def _load_pitfalls() -> List[Dict[str, Any]]:
@@ -395,7 +381,7 @@ def flag_lora_pitfall(
     fn = Path(str(lora_filename or "").replace("\\", "/")).name.strip()
     if not fn:
         return {"ok": False, "error": "缺少 LoRA 文件名。"}
-    bm = config_manager.resolve_base_model_spec(base_model)["id"]
+    bm = config.resolve_base_model_spec(base_model)["id"]
     disp = str(display_name or Path(fn).stem).strip()[:48]
     rsn = str(reason or "实测在该画风下易串风或过拟合，请慎用或压低权重").strip()[:140]
     cw = Path(str(conflict_with or "").replace("\\", "/")).name.strip() if conflict_with else ""
@@ -443,7 +429,7 @@ def delete_lora_pitfall(pitfall_id: str) -> Dict[str, Any]:
 
 def compute_sweetspot_weights(base_model: str = "krea2") -> Dict[str, Dict[str, Any]]:
     """Aggregate empirical sweet-spot weight statistics per LoRA across user memory + gallery cards."""
-    bm = config_manager.resolve_base_model_spec(base_model)["id"]
+    bm = config.resolve_base_model_spec(base_model)["id"]
     buckets: Dict[str, Dict[str, Any]] = {}
 
     def _add(fn: str, disp: str, w: float, mult: float) -> None:
@@ -496,7 +482,7 @@ def compute_sweetspot_weights(base_model: str = "krea2") -> Dict[str, Dict[str, 
 
 
 def get_memory_constraints(base_model: str = "krea2") -> Dict[str, Any]:
-    bm = config_manager.resolve_base_model_spec(base_model)["id"]
+    bm = config.resolve_base_model_spec(base_model)["id"]
     pitfalls = [
         p for p in _load_pitfalls()
         if bm == "all" or str(p.get("base_model") or "krea2").lower() == bm

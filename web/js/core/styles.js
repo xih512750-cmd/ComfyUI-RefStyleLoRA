@@ -1,6 +1,6 @@
 /**
- * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v2.1.0)
- * Pure native ES Module (zero build step).
+ * ComfyUI-RefStyleLoRA — Shared Sidebar CSS Styles Module (v2.2.1)
+ * Pure native ES Module (zero build step, zero side effects on import).
  */
 
 export const _RSL_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE";
@@ -639,7 +639,6 @@ export function injectStyles() {
       font-weight: 600;
     }
     .rsl-btn-install:hover { background: rgba(6, 95, 70, 0.72); color: #ecfdf5; }
-    /* Before / After Comparison Slider (Auto-Refine Loop) */
     .rsl-compare-wrap {
       position: relative;
       width: 100%;
@@ -682,7 +681,6 @@ export function injectStyles() {
       border: 1px solid rgba(148, 163, 184, 0.35);
       pointer-events: none;
     }
-    /* 15-Step Recipe History Snapshot Stack */
     .rsl-history-drawer {
       background: #0c1220;
       border: 1px solid #24334d;
@@ -705,7 +703,6 @@ export function injectStyles() {
       padding: 5px 7px;
       font-size: 11px;
     }
-    /* v1.9.0 Zero-Token Live LoRA Conflict Audit Bar & Director Brief */
     .rsl-audit-bar {
       background: rgba(120, 53, 15, 0.22);
       border: 1px solid rgba(251, 191, 36, 0.45);
@@ -740,7 +737,6 @@ export function injectStyles() {
       line-height: 1.45;
       color: #e2e8f0;
     }
-    /* v2.1.0 Guided 4-Step Online Workbench */
     .rsl-workbench {
       background: linear-gradient(180deg, #121929 0%, #0f1522 100%);
       border: 1px solid rgba(99, 102, 241, 0.42);
@@ -815,7 +811,6 @@ export function injectStyles() {
       white-space: nowrap;
       flex: 1;
     }
-    /* v2.1.0 Colored Character-Span Highlight & 1-Click Swap Studio */
     .rsl-char-hl-panel {
       background: #0b1120;
       border: 1px solid rgba(244, 114, 182, 0.42);

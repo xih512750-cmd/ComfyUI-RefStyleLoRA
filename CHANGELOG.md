@@ -9,6 +9,18 @@
 
 ---
 
+## v2.3.0（2027-01-02）— 全栈 4 层单向架构解耦（后端 `api/services/domain/infra` + 前端 19 模块纯 ESM · 零循环依赖 · 100% 无缝兼容）
+- **🏗️ 后端 Python 4 层彻底解耦（严格单向依赖：`api → services → domain → infra`）**：
+  - **`infra/`（基础设施层）**：拆分出 `config.py`、`vlm_client.py`（完整保留 v2.2.1 原生 Gemini REST / 多协议容错）、`lora_fs.py`（本地 LoRA 与图鉴联动扫描）、`updater.py`（合并去重原 `server_routes.py` 与 `updater.py` 的双份 GitHub 更新逻辑，同时兼容新旧结构 Release ZIP 校验）；
+  - **`domain/`（纯业务层，零 HTTP / ComfyUI 副作用）**：拆分出 `visual_metrics.py`、`png_metadata.py`、`prompt_rules.py`、`style_rerank.py`；
+  - **`services/`（应用编排层）**：拆分出 `index_service.py`、`contact_sheet.py`、`memory_service.py`、`civitai_service.py`、`character_service.py`、`match_pipeline.py`、`refine_service.py`、`self_check.py`；
+  - **`api/`（极薄接口适配层）**：`nodes.py` 与 `routes.py`（完整保留全部 25 条 `/refstyle/*` 路由与 `RefStyleLoRAIndexer` / `RefStyleLoRAMatcher` 节点契约），彻底消除 `server_routes ↔ updater` 与 `nodes ↔ style_engine` 循环依赖，同时保留极薄的 `config_manager.py` / `server_routes.py` 兼容桥接壳，确保 `v2.2.x` 老用户点「⬇️ 一键更新」可零障碍直达 `v2.3.0`。
+- **🧩 前端 JS 19 模块纯 ESM 重构（`web/js/`）**：
+  - 主入口 `refstyle_sidebar.js` 由 **2,893 行瘦身至 260 行（-91.0%）**，唯一调用 `app.registerExtension(...)`；
+  - 画布层拆为 `core/canvas/{graph_nodes,lora_io,prompt_io,resolution_seed,history,index}.js`，状态收归 `core/store.js`，UI 拆为 9 个高内聚无副作用组件（`components/*`），完美适配 ComfyUI 递归扩展加载机制。
+
+---
+
 ## v2.2.1（2026-12-31）— 修复接入 Gemini / 第三方视觉 API 点击「开始视觉质检 & 补差对比」无响应与多协议兼容加固
 - **🔧 彻底根治「接入 Gemini / 其他 API 点视觉质检没反应」的 7 项隐患（`civitai_fallback.py` / `studio_engine.py` / `server_routes.py` / `rsl_api.js` / `refstyle_sidebar.js`）**：
   - **前端零静默失败 + 就地反馈 + 4K 图自动压缩**：为 `🔬 开始视觉质检 & 补差对比` 补全 `catch` 异常捕获与全局点击兜底，按钮新增实时耗时读秒（`⏳ 视觉质检与补差中 (Ns)...`）并在第 4 步按钮正下方新增就地状态/报错提示框（不再藏在底栏）；发往 `/refstyle/refine_diff` 前自动将超大 2K/4K PNG 压缩至 1536px 高清 JPEG，彻底消除 ComfyUI HTTP 413 静默中断；

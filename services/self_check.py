@@ -3,7 +3,7 @@ One-Click Environment & Connectivity Self-Check for ComfyUI-RefStyleLoRA.
 
 Usable BOTH:
   1) Inside ComfyUI via `GET /refstyle/self_check` (paired with frontend live canvas-node diagnostics)
-  2) Standalone CLI: `python self_check.py` (with `--no-network` for instant offline check)
+  2) Standalone CLI: `python -m ComfyUI-RefStyleLoRA.services.self_check` (with `--no-network`)
 
 Zero secrets ever printed or returned; 0 GPU VRAM.
 """
@@ -12,30 +12,16 @@ from __future__ import annotations
 
 import argparse
 import os
-import sys
 import time
-from pathlib import Path
 from typing import Any, Dict, List
 
 import requests
 
-try:
-    from . import (
-        config_manager,
-        memory_engine,
-        style_engine,
-    )
-except ImportError:
-    _THIS_DIR = Path(__file__).resolve().parent
-    if str(_THIS_DIR) not in sys.path:
-        sys.path.insert(0, str(_THIS_DIR))
-    import config_manager  # type: ignore
-    import memory_engine  # type: ignore
-    import style_engine  # type: ignore
+from ..infra import config, lora_fs
+from . import memory_service
 
-_BUILD_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE"
-_BUILD_PROVENANCE_ID = "e8478709cbd04b662557c67d"
-
+_BUILD_PROVENANCE_B64 = config._BUILD_PROVENANCE_B64
+_BUILD_PROVENANCE_ID = config._BUILD_PROVENANCE_ID
 _HTTP_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ComfyUI-RefStyleLoRA-SelfCheck/1.8"
 
 
@@ -62,7 +48,7 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
 
     # 1. Local models/loras/ readability & safetensors count
     try:
-        roots = style_engine.get_loras_root_dirs()
+        roots = lora_fs.get_loras_root_dirs()
         readable_roots = [r for r in roots if r.is_dir() and os.access(str(r), os.R_OK)]
         lora_count = 0
         for r in readable_roots:
@@ -103,7 +89,7 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
 
     # 2. External user data dir (secrets / cache / gallery / memory) writeability
     try:
-        udir = config_manager.get_comfy_user_config_dir()
+        udir = config.get_comfy_user_config_dir()
         udir.mkdir(parents=True, exist_ok=True)
         probe = udir / ".write_probe.tmp"
         probe.write_text("ok", encoding="utf-8")
@@ -128,8 +114,8 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
         )
 
     # 3. Vision API configuration & reachability
-    cfg_raw = config_manager.load_raw_config()
-    cfg_safe = config_manager.get_sanitized_config()
+    cfg_raw = config.load_raw_config()
+    cfg_safe = config.get_sanitized_config()
     active_pid = str(cfg_safe.get("active_provider") or "deepseek")
     active_p_safe = (cfg_safe.get("providers") or {}).get(active_pid) or {}
     active_p_raw = (cfg_raw.get("providers") or {}).get(active_pid) or {}
@@ -153,7 +139,7 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
     elif check_network:
         try:
             sess = requests.Session()
-            explicit_proxy = config_manager.get_requests_proxies(cfg_raw)
+            explicit_proxy = config.get_requests_proxies(cfg_raw)
             is_cn_domestic = any(
                 h in api_base.lower()
                 for h in ("api.deepseek.com", "api.siliconflow.cn", "open.bigmodel.cn", "dashscope.aliyuncs.com")
@@ -248,7 +234,7 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
     # 4. Civitai network & proxy reachability
     if check_network:
         try:
-            proxies = config_manager.get_requests_proxies(cfg_raw)
+            proxies = config.get_requests_proxies(cfg_raw)
             ct0 = time.perf_counter()
             r = requests.get(
                 "https://civitai.com/api/v1/models",
@@ -292,9 +278,9 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
 
     # 5. Few-Shot memory flywheel & companion plugin linkage
     try:
-        mem = memory_engine.list_memory_summary()
-        link = style_engine.get_catalog_linkage_status()
-        has_dir = (config_manager.PLUGIN_DIR.parent / "ComfyUI-RefDirector").is_dir()
+        mem = memory_service.list_memory_summary()
+        link = lora_fs.get_catalog_linkage_status()
+        has_dir = (config.PLUGIN_DIR.parent / "ComfyUI-RefDirector").is_dir()
         link_txt = f"图鉴已联动({link.get('entries', 0)}款)" if link.get("linked") else "独立运行(未装图鉴)"
         dir_txt = "已安装姐妹插件 RefDirector(自动共享密钥)" if has_dir else "独立极简识风版"
         checks.append(
@@ -315,7 +301,7 @@ def run_environment_self_check(check_network: bool = True) -> Dict[str, Any]:
     return {
         "ok": True,
         "overall": overall,
-        "version": config_manager.PLUGIN_VERSION,
+        "version": config.PLUGIN_VERSION,
         "elapsed_sec": elapsed,
         "checks": checks,
     }

@@ -1,9 +1,9 @@
 /**
- * ComfyUI-RefStyleLoRA — Shared HTTP API & Safe DOM Utilities Module (v1.8.1)
- * Pure native ES Module (zero build step).
+ * ComfyUI-RefStyleLoRA — Shared HTTP API & Safe DOM Utilities Module (v2.2.1)
+ * Pure native ES Module (zero build step, zero top-level side effects).
  */
 
-import { api } from "../../../scripts/api.js";
+import { api } from "../../../../scripts/api.js";
 
 export const _RSL_PROVENANCE_B64 = "5oqW6Z+zIMK3IOats+ats+W/teefpemfsyB8IENvbWZ5VUktUmVmU3R5bGVMb1JBIHwg5LuF5L6b5a2m5Lmg5Lqk5rWB77yM6L2s6L296K+35rOo5piO5Ye65aSE";
 export const _RSL_PROVENANCE_ID = "e8478709cbd04b662557c67d";
@@ -79,7 +79,6 @@ export async function apiDelete(path) {
 export async function compressImageDataUrl(dataUrl, maxSide = 1536, quality = 0.90) {
   const src = String(dataUrl || "");
   if (!src.startsWith("data:image/")) return src;
-  // Already small JPEG/WebP under ~900 KB: keep as-is
   if ((src.startsWith("data:image/jpeg") || src.startsWith("data:image/webp")) && src.length < 1_200_000) {
     return src;
   }

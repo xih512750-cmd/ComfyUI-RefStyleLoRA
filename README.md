@@ -16,7 +16,7 @@
 > - **❌ 严禁二次打包分发**：无论是否修改、是否收费，均禁止重新打包、改名套壳或上传至第三方整合包、网盘合集与资源站。
 > - **ℹ️ 边界说明**：配套工作流仓库（[Krea2-ComfyUI-Workflow](https://github.com/xih512750-cmd/Krea2-ComfyUI-Workflow)）**继续保持 MIT 开源**；本插件历史版本（`v1.0.0`–`v1.4.0`）仍沿用发布时的 MIT 许可，本次变更不溯及既往。
 
-> **纯在线高上限轻量架构 · 免装额外模型 · 0 显存占用 · ComfyUI 四步引导画风识别与提示词工作台（v2.2.1）**：采用 **4 步渐进引导大工作台（① 放参考图 → ② 核对 LoRA/C 站榜单/角色 → ③ 角色词粉色标色一键换角 & 写画布 → ④ 可选成图质检全自动闭环）** · **内置新版提醒与「⬇️ 一键自动更新」** · **全主流 LoRA 加载器通用读写（LoraManager / Power Lora Loader / 链式原生 LoraLoader / CR LoRA Stack）** · **自由按需混搭（无 4 槽互斥误判）** · **永久 1536px 超清精审 + 永久 100% 后台异步 C 站视觉对比排榜** · **反推提示词角色相关词粉色高亮（一键替换角色 / 只复制纯画风场景词 / 只复制角色词）** · **11+ 主流底模防串库（含 Krea 2 / MOSS / NAI 画师串 / IL / NoobAI / Flux / SDXL）** · **同图 SHA256 本地 0-Token 缓存 & 15 步历史快照撤销** · **内置 `workflows/` 极简工作流 & 🩺 一键环境自检**。（如需离线 72 套画廊、136 位内置角色与四步发散导演台，可搭配独立姐妹插件 `ComfyUI-RefDirector`，自动共享同一份仓外 API Key。）
+> **纯在线高上限轻量架构 · 免装额外模型 · 0 显存占用 · ComfyUI 四步引导画风识别与提示词工作台（v2.3.0）**：采用 **4 步渐进引导大工作台（① 放参考图 → ② 核对 LoRA/C 站榜单/角色 → ③ 角色词粉色标色一键换角 & 写画布 → ④ 可选成图质检全自动闭环）** · **全栈 4 层单向解耦架构（`api → services → domain → infra` + 前端 19 模块纯 ESM）** · **内置新版提醒与「⬇️ 一键自动更新」** · **全主流 LoRA 加载器通用读写（LoraManager / Power Lora Loader / 链式原生 LoraLoader / CR LoRA Stack）** · **自由按需混搭（无 4 槽互斥误判）** · **永久 1536px 超清精审 + 永久 100% 后台异步 C 站视觉对比排榜** · **反推提示词角色相关词粉色高亮（一键替换角色 / 只复制纯画风场景词 / 只复制角色词）** · **11+ 主流底模防串库（含 Krea 2 / MOSS / NAI 画师串 / IL / NoobAI / Flux / SDXL）** · **同图 SHA256 本地 0-Token 缓存 & 15 步历史快照撤销** · **内置 `workflows/` 极简工作流 & 🩺 一键环境自检**。（如需离线 94 套画廊、136 位内置角色与四步发散导演台，可搭配独立姐妹插件 `ComfyUI-RefDirector`，自动共享同一份仓外 API Key。）
 
 [![ComfyUI](https://img.shields.io/badge/ComfyUI-%3E%3D0.3.0-blue)](https://github.com/comfyanonymous/ComfyUI)
 [![License: PolyForm Strict 1.0.0](https://img.shields.io/badge/License-PolyForm%20Strict%201.0.0-red.svg)](LICENSE)
@@ -78,6 +78,10 @@ pip install -r requirements.txt
 ---
 
 ## 📋 版本升级列表（完整记录见 [CHANGELOG.md](CHANGELOG.md)）
+
+### `v2.3.0`（2027-01-02）— 全栈 4 层单向架构解耦（后端 `api/services/domain/infra` + 前端 19 模块纯 ESM · 零循环依赖 · 100% 向下兼容）
+- **🏗️ 后端 Python 4 层彻底解耦（23 模块 · 零循环依赖）**：将原 `civitai_fallback.py`（2,960 行）、`style_engine.py`（2,264 行）与 `server_routes.py`（1,453 行）按 `api → services → domain → infra` 严格单向拆解，彻底消灭 `server_routes ↔ updater`、`nodes ↔ style_engine` 循环依赖，去重双份 GitHub 更新检测代码；
+- **🧩 前端 JS 19 模块纯 ESM 重构**：将原 `refstyle_sidebar.js`（2,893 行 → 瘦身至 260 行）与 `rsl_canvas.js`（1,581 行）拆为 `core/canvas/*`、`core/store.js` 与 `components/*` 独立模块，严格隔离扩展注册入口并保留旧版自更新兼容桥接壳，所有 25 条 `/refstyle/*` 路由、双节点、配置与缓存 100% 无缝兼容。
 
 ### `v2.2.1`（2026-12-31）— 修复接入 Gemini / 第三方 API 视觉质检无响应 · 原生支持 Gemini REST & 多接口容错加固
 - **🔧 视觉质检零静默失败 + 就地反馈 + 4K 图防 413 压缩**：第 4 步按钮新增实时耗时读秒与按钮下方就地状态/报错栏、完整异常捕获与 1536px 高清 JPEG 传输压缩，彻底根治点击「开始视觉质检 & 补差对比」看似没反应的问题。
